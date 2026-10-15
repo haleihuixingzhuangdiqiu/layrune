@@ -1,0 +1,43 @@
+[Unit]
+Description=Layrune account and website platform (single process)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=layrune-platform
+Group=layrune-platform
+WorkingDirectory=/opt/layrune/current/FigmaWorkbench/platform
+EnvironmentFile=/etc/layrune/platform.env
+ExecStart=/usr/local/bin/node /opt/layrune/current/FigmaWorkbench/platform/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+StateDirectory=layrune-platform
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/layrune-platform
+LimitCORE=0
+TasksMax=64
+MemoryHigh=768M
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=layrune-platform
+
+[Install]
+WantedBy=multi-user.target

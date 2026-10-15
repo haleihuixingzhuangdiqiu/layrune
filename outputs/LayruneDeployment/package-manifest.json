@@ -1,0 +1,53 @@
+{
+  "generatedAt": "2026-10-15T10:23:26.864946+00:00",
+  "contents": [
+    {
+      "path": "Caddyfile.example",
+      "sha256": "155ad543df824c52c003d5b0cc54d9ec2a756f8be214c82923b1e88208d1e447"
+    },
+    {
+      "path": "README.md",
+      "sha256": "c1d05030c76a5bebc165a6dea626c1e08295617552c335b77e86ffadf595afd5"
+    },
+    {
+      "path": "env/broker.env.example",
+      "sha256": "754b67b368bd468ca99b84f4b6716c6c2435641c95b61239ba14eafafcf125f8"
+    },
+    {
+      "path": "env/platform.env.example",
+      "sha256": "6a14cc1cdcaa37623ae2d183d13129a256ff460665f376daf25f38b810b50570"
+    },
+    {
+      "path": "purchase-checklist.html",
+      "sha256": "7795fae011f06a8f867c665c7b9a5362bd51cf72d1cbed677697ff6a2f95f32e"
+    },
+    {
+      "path": "scripts/backup-sqlite.mjs",
+      "sha256": "6b6699ae3a92d550a5374c1a28cabe5f71a4c821b16d50d3a27857776d4d6642"
+    },
+    {
+      "path": "scripts/backup-sqlite.test.mjs",
+      "sha256": "2c6af88106250d965d80e943a4f5a8d3ae2cc6455d077f0e79336d7a324d356c"
+    },
+    {
+      "path": "scripts/validate.mjs",
+      "sha256": "5243539044616107ba61afa05f73cb217ef97810b0607bb324055a4fdc98e79e"
+    },
+    {
+      "path": "systemd/layrune-broker.service",
+      "sha256": "f8e3c13457d7d5218cf2a0c24257603fae03226b4c2099c0ff4a523d87f02850"
+    },
+    {
+      "path": "systemd/layrune-platform.service",
+      "sha256": "b9ad9495809421a8ccc4d323718602b69e8c39d4ac16bff104c2c834fb13d38e"
+    },
+    {
+      "path": "validation.json",
+      "sha256": "7bee8debaa1bbd19b6d144f31171dbc7e2e91ac550ee6c8189fcb21e6a4c835c"
+    }
+  ],
+  "includesProductCode": false,
+  "includesCredentials": false,
+  "deployed": false,
+  "validationScope": "10 local checks passed; Caddy and Linux deployment remain not_run. 49 product tests separately observed in the root integration report."
+}

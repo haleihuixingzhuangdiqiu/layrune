@@ -1,0 +1,6 @@
+{
+  "FigmanOAuthClientID": "REPLACE_WITH_REGISTERED_PUBLIC_CLIENT_ID",
+  "FigmanOAuthBrokerBaseURL": "https://auth.example.com",
+  "FigmanOAuthRedirectURL": "https://auth.example.com/oauth/figma/callback",
+  "FigmanOAuthAppKind": "public"
+}

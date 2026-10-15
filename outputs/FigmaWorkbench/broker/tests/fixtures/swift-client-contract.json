@@ -1,0 +1,10 @@
+{
+  "appKind": "public",
+  "authorizationURL": "https://www.figma.com/oauth?client_id=contract-client&redirect_uri=https://broker.example.test/figma/callback&scope=current_user:read%20file_content:read%20file_metadata:read&state=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256",
+  "baseURL": "https://broker.example.test/desktop",
+  "clientID": "contract-client",
+  "nowUnixSeconds": 2000000000,
+  "redirectURI": "https://broker.example.test/figma/callback",
+  "state": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+}

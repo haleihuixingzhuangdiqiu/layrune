@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Figman</title>
+  <desc id="desc">White design panels form an F over a blue macOS tile, with a lilac panel behind.</desc>
+  <defs><linearGradient id="tile" x1="0" y1="0" x2="0.65" y2="1"><stop stop-color="#6385F1"/><stop offset="1" stop-color="#354FC1"/></linearGradient></defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#tile)"/>
+  <rect x="254" y="244" width="476" height="132" rx="30" fill="#AFC4FF"/>
+  <g fill="#FFFFFF">
+    <rect x="286" y="282" width="476" height="132" rx="30"/>
+    <path d="M316 446H620C637 446 650 459 650 476V544C650 561 637 574 620 574H422V756C422 773 409 786 392 786H316C299 786 286 773 286 756V476C286 459 299 446 316 446Z"/>
+  </g>
+</svg>

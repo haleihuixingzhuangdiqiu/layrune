@@ -1,0 +1,368 @@
+{
+  "brand": "Layrune",
+  "version": 1,
+  "created": "2026-10-15",
+  "source": "build-brand.swift",
+  "geometryViewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "colors": {
+    "primary": "#6558E8",
+    "secondary": "#A3A1F7",
+    "smallSecondary": "#8278DE",
+    "ink": "#242137",
+    "paper": "#FAF9F6",
+    "iconTile": "#F4F2FF"
+  },
+  "font": {
+    "family": "Avenir Next",
+    "postscript": "AvenirNext-DemiBold",
+    "source": "macOS system font via NSFont/CoreText",
+    "fontBinaryDistributed": false,
+    "productionWordmark": "Outlined SVG paths",
+    "trademarkOrFontLegalClearanceClaimed": false
+  },
+  "usage": {
+    "recommendedLockupMinimumWidthPx": 160,
+    "minimumMarkClearspaceInViewBoxUnits": 28,
+    "smallOpticalVariantMaxPx": 32
+  },
+  "verification": {
+    "svgXMLValid": true,
+    "svgContainsEmbeddedBitmaps": false,
+    "icnsChunks": [
+      "icp4",
+      "ic11",
+      "icp5",
+      "ic12",
+      "ic07",
+      "ic13",
+      "ic08",
+      "ic14",
+      "ic09",
+      "ic10"
+    ],
+    "pngSizes": [
+      16,
+      24,
+      32,
+      64,
+      128,
+      256,
+      512,
+      1024
+    ],
+    "visuallyInspected": [
+      16,
+      32,
+      1024
+    ],
+    "nativeAdapterTypechecked": true
+  },
+  "assets": [
+    {
+      "path": "Layrune.icns",
+      "bytes": 124332,
+      "sha256": "1f001f9c06f8a1cc1b2b491543d92a5fa4b578d0b2890d413b2fd122d7fccd35"
+    },
+    {
+      "path": "Layrune.iconset/icon_128x128.png",
+      "bytes": 4049,
+      "sha256": "d0168df67cd77d33921f3bfebb8c82c7664726e66332e73f982d735f046a4605",
+      "width": 128,
+      "height": 128
+    },
+    {
+      "path": "Layrune.iconset/icon_128x128@2x.png",
+      "bytes": 8899,
+      "sha256": "cf7f0c0366baa850646e05d3c4089a8ca9457594bbf2e903c0eedaacfd826c8c",
+      "width": 256,
+      "height": 256
+    },
+    {
+      "path": "Layrune.iconset/icon_16x16.png",
+      "bytes": 615,
+      "sha256": "c0d49a97e861cb850c6aca198a6206c832d8aa2d8ff808fe45d2568dfde0ae5e",
+      "width": 16,
+      "height": 16
+    },
+    {
+      "path": "Layrune.iconset/icon_16x16@2x.png",
+      "bytes": 1087,
+      "sha256": "20d151b34f18a0cbca2f20b3d1684911020b05fa43070fdbae98c9d21ea02eaa",
+      "width": 32,
+      "height": 32
+    },
+    {
+      "path": "Layrune.iconset/icon_256x256.png",
+      "bytes": 8899,
+      "sha256": "cf7f0c0366baa850646e05d3c4089a8ca9457594bbf2e903c0eedaacfd826c8c",
+      "width": 256,
+      "height": 256
+    },
+    {
+      "path": "Layrune.iconset/icon_256x256@2x.png",
+      "bytes": 21644,
+      "sha256": "da79a59cee327b8a78ab296a994374032162dfeb971a98315d79d7689929fb8c",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "path": "Layrune.iconset/icon_32x32.png",
+      "bytes": 1087,
+      "sha256": "20d151b34f18a0cbca2f20b3d1684911020b05fa43070fdbae98c9d21ea02eaa",
+      "width": 32,
+      "height": 32
+    },
+    {
+      "path": "Layrune.iconset/icon_32x32@2x.png",
+      "bytes": 1971,
+      "sha256": "40fade02f2032f28e60c7d259a39b67394ba066a2ab569de9f37fc6ae087da7c",
+      "width": 64,
+      "height": 64
+    },
+    {
+      "path": "Layrune.iconset/icon_512x512.png",
+      "bytes": 21644,
+      "sha256": "da79a59cee327b8a78ab296a994374032162dfeb971a98315d79d7689929fb8c",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "path": "Layrune.iconset/icon_512x512@2x.png",
+      "bytes": 54349,
+      "sha256": "cde98f490501cadf70de39eacead5e501364ae072c4f5300f06f8ec7dd39dbf0",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "path": "LayruneBrandMark.swift",
+      "bytes": 3561,
+      "sha256": "9e9eeafb5f739ecc8754d2f30451bd4528a7b7234240c81714cde55394fab411"
+    },
+    {
+      "path": "README.txt",
+      "bytes": 3198,
+      "sha256": "86caad4f0ae01a5d51ac98ba887ff5993efed6c933d597c3bd85a616a00fa420"
+    },
+    {
+      "path": "build-brand.swift",
+      "bytes": 15270,
+      "sha256": "3000cb9be34fd65ab9bec379fa4c3ccbd6a33d66ee7cd95230e717e60489bf78"
+    },
+    {
+      "path": "build-manifest.py",
+      "bytes": 2503,
+      "sha256": "355a090535c91fabc14caa759a362286bf38e28f02a25bdc4d581643937cdad8"
+    },
+    {
+      "path": "layrune-geometry.json",
+      "bytes": 3703,
+      "sha256": "78eaa11efd2546d6d25f8221b4bf257d4b5ce97e65f580b6efea616470a4ab01"
+    },
+    {
+      "path": "png/layrune-app-icon-1024.png",
+      "bytes": 54349,
+      "sha256": "cde98f490501cadf70de39eacead5e501364ae072c4f5300f06f8ec7dd39dbf0",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "path": "png/layrune-app-icon-128.png",
+      "bytes": 4049,
+      "sha256": "d0168df67cd77d33921f3bfebb8c82c7664726e66332e73f982d735f046a4605",
+      "width": 128,
+      "height": 128
+    },
+    {
+      "path": "png/layrune-app-icon-16.png",
+      "bytes": 615,
+      "sha256": "c0d49a97e861cb850c6aca198a6206c832d8aa2d8ff808fe45d2568dfde0ae5e",
+      "width": 16,
+      "height": 16
+    },
+    {
+      "path": "png/layrune-app-icon-24.png",
+      "bytes": 888,
+      "sha256": "36a766a91a944f6510153562fa39ab713e449d4d903b5c7b5e3c7b9cf94f84db",
+      "width": 24,
+      "height": 24
+    },
+    {
+      "path": "png/layrune-app-icon-256.png",
+      "bytes": 8899,
+      "sha256": "cf7f0c0366baa850646e05d3c4089a8ca9457594bbf2e903c0eedaacfd826c8c",
+      "width": 256,
+      "height": 256
+    },
+    {
+      "path": "png/layrune-app-icon-32.png",
+      "bytes": 1087,
+      "sha256": "20d151b34f18a0cbca2f20b3d1684911020b05fa43070fdbae98c9d21ea02eaa",
+      "width": 32,
+      "height": 32
+    },
+    {
+      "path": "png/layrune-app-icon-512.png",
+      "bytes": 21644,
+      "sha256": "da79a59cee327b8a78ab296a994374032162dfeb971a98315d79d7689929fb8c",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "path": "png/layrune-app-icon-64.png",
+      "bytes": 1971,
+      "sha256": "40fade02f2032f28e60c7d259a39b67394ba066a2ab569de9f37fc6ae087da7c",
+      "width": 64,
+      "height": 64
+    },
+    {
+      "path": "png/layrune-mark-1024.png",
+      "bytes": 44750,
+      "sha256": "b75361ad109576ddb96f5ebe72ab9c80e9f4efebe89e2956a1212f8e69ff0604",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "path": "png/layrune-mark-128.png",
+      "bytes": 3309,
+      "sha256": "f46f7fb252615fa2fcc81b763bb3d3e9bbad482e9772dffffa4996e04355b7bc",
+      "width": 128,
+      "height": 128
+    },
+    {
+      "path": "png/layrune-mark-16.png",
+      "bytes": 570,
+      "sha256": "9a64d7853cb9353365bb06044ce11cbaa62ca9d13a6496eddc2df80b0664b7fd",
+      "width": 16,
+      "height": 16
+    },
+    {
+      "path": "png/layrune-mark-24.png",
+      "bytes": 764,
+      "sha256": "1de858a01f6cd2f66ad4b740319b5cd7087c0519167afb9ce8662787f3ebfa36",
+      "width": 24,
+      "height": 24
+    },
+    {
+      "path": "png/layrune-mark-256.png",
+      "bytes": 7315,
+      "sha256": "ad02c29b945111ebcd9ffc41543f829d147e706ca2fa972f904d1a1c7516624f",
+      "width": 256,
+      "height": 256
+    },
+    {
+      "path": "png/layrune-mark-32.png",
+      "bytes": 945,
+      "sha256": "a32ac270df8b8b7d8a17d6f6cbd796964472dfe0a7e4bbdb7ba600b1c548b0fb",
+      "width": 32,
+      "height": 32
+    },
+    {
+      "path": "png/layrune-mark-512.png",
+      "bytes": 17276,
+      "sha256": "84b01460fb4c270222fbcf5d8ac6e831d95a1b97d8971e9876e46d5bdff2c631",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "path": "png/layrune-mark-64.png",
+      "bytes": 1697,
+      "sha256": "f052781d467488d7ed6b073eb6dad031ba21b196c648858123d1afff605ba123",
+      "width": 64,
+      "height": 64
+    },
+    {
+      "path": "proofs/brand-board.png",
+      "bytes": 106264,
+      "sha256": "c88570749e2dd731d445837de39ca82247cdd947ee18e89e80a797ccac11fbf4",
+      "width": 1600,
+      "height": 1050
+    },
+    {
+      "path": "proofs/lockup-svg-render.png",
+      "bytes": 52538,
+      "sha256": "68bdb96cbb34b10a0428b60475d57c1f013d323ef24a0a49824c97f379ddb455",
+      "width": 1730,
+      "height": 512
+    },
+    {
+      "path": "render-svg.swift",
+      "bytes": 926,
+      "sha256": "06bdfc94720efa982a2e6339cd47ea30fb05768be4d574d6d0d7e3fba96bb5dd"
+    },
+    {
+      "path": "svg/layrune-app-icon.svg",
+      "bytes": 848,
+      "sha256": "b5d42c6e3895b04498d805a3df09b7ccd97412add8f72989ab9247ad7bb3fab8",
+      "viewBox": "0 0 1024 1024",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-favicon.svg",
+      "bytes": 656,
+      "sha256": "b1f5df86e72c887c69a67b2a528318c053da2b36d652d4847b2c14471b10cbb3",
+      "viewBox": "0 0 256 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-lockup-editable.svg",
+      "bytes": 787,
+      "sha256": "ba872da6b1dcd191d3658bb71274b7be62f4729fb650ba9a1009afcb4e473b73",
+      "viewBox": "0 0 865 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-lockup-mono.svg",
+      "bytes": 4763,
+      "sha256": "1d13853b6860cbc7a3a6645d16a2730387c184624c2032adbb70df7476700267",
+      "viewBox": "0 0 865 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-lockup-reverse.svg",
+      "bytes": 4763,
+      "sha256": "77e6eec5d209fed5472ff44e85879a5fb4e253094cee450b79f0a46f042e73d5",
+      "viewBox": "0 0 865 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-lockup.svg",
+      "bytes": 4763,
+      "sha256": "da91b2b2f724dc11e78e791e8eb86c6a0eaeb203fdc1dd7fe43b67d9bf891dc1",
+      "viewBox": "0 0 865 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-mark-mono.svg",
+      "bytes": 656,
+      "sha256": "6580290d01f370f8c64eab8a29ebe27ebb9ba53a35a7c0753714488d78bd41e9",
+      "viewBox": "0 0 256 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-mark-reverse.svg",
+      "bytes": 656,
+      "sha256": "800d4339073e730618bba3adc41168b96ba80634a20a433a4f33966e10618668",
+      "viewBox": "0 0 256 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-mark-small.svg",
+      "bytes": 656,
+      "sha256": "7ba622e2104904e0837f1c0c0798ba81bc6dba850febdb83026ccb1a784de646",
+      "viewBox": "0 0 256 256",
+      "containsEmbeddedBitmap": false
+    },
+    {
+      "path": "svg/layrune-mark.svg",
+      "bytes": 656,
+      "sha256": "3274523d87239c6a0de1bbbf4415bf35c34a19efe45ce2ffd4ac40727b9fcc17",
+      "viewBox": "0 0 256 256",
+      "containsEmbeddedBitmap": false
+    }
+  ]
+}

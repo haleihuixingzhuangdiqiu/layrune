@@ -1,0 +1,261 @@
+{
+  "paths" : {
+    "base" : [
+      {
+        "command" : "M",
+        "values" : [
+          42,
+          235
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          115,
+          174
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          118,
+          172,
+          121,
+          171,
+          126,
+          171
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          214,
+          171
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          224,
+          171,
+          230,
+          177,
+          230,
+          187
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          230,
+          232
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          230,
+          242,
+          224,
+          248,
+          214,
+          248
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          69,
+          248
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          61,
+          248,
+          56,
+          246,
+          51,
+          242
+        ]
+      },
+      {
+        "command" : "Z",
+        "values" : [
+
+        ]
+      }
+    ],
+    "page" : [
+      {
+        "command" : "M",
+        "values" : [
+          126,
+          18
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          126,
+          7,
+          134,
+          3,
+          143,
+          8
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          199,
+          37
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          208,
+          42,
+          212,
+          48,
+          212,
+          57
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          212,
+          147
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          212,
+          158,
+          205,
+          162,
+          196,
+          157
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          138,
+          128
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          130,
+          124,
+          126,
+          119,
+          126,
+          111
+        ]
+      },
+      {
+        "command" : "Z",
+        "values" : [
+
+        ]
+      }
+    ],
+    "upright" : [
+      {
+        "command" : "M",
+        "values" : [
+          28,
+          32
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          28,
+          22,
+          36,
+          17,
+          44,
+          21
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          96,
+          48
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          103,
+          52,
+          106,
+          57,
+          106,
+          66
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          106,
+          154
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          106,
+          160,
+          104,
+          164,
+          99,
+          168
+        ]
+      },
+      {
+        "command" : "L",
+        "values" : [
+          29,
+          226
+        ]
+      },
+      {
+        "command" : "C",
+        "values" : [
+          28,
+          223,
+          28,
+          220,
+          28,
+          216
+        ]
+      },
+      {
+        "command" : "Z",
+        "values" : [
+
+        ]
+      }
+    ]
+  },
+  "primary" : "#6558E8",
+  "secondary" : "#A3A1F7",
+  "smallSecondary" : "#8278DE",
+  "smallSizeMax" : 32,
+  "viewBox" : [
+    0,
+    0,
+    256,
+    256
+  ]
+}

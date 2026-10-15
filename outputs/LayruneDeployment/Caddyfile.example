@@ -1,0 +1,59 @@
+# TEMPLATE ONLY. Ownership of these domains and OAuth registration are not established.
+# Copy only after launch gates in README.md are complete. No access logging.
+{
+	log default {
+		level INFO
+		exclude http.log.access http.log.error http.handlers.reverse_proxy
+	}
+}
+
+layrune.com {
+	request_body {
+		max_size 32KiB
+	}
+	reverse_proxy 127.0.0.1:4319 {
+		header_up Host layrune.com
+		header_up X-Forwarded-Proto https
+		# Replace untrusted incoming values with this direct peer only.
+		# No CDN/remote-proxy chain is supported by the current application contract.
+		header_up X-Forwarded-For {http.request.remote.host}
+		header_up -X-Forwarded-Host
+		transport http {
+			versions 1.1
+			dial_timeout 2s
+			response_header_timeout 15s
+		}
+	}
+}
+
+www.layrune.com {
+	redir https://layrune.com{uri} 308
+}
+
+auth.layrune.com {
+	header {
+		Cache-Control no-store
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+	}
+	@broker path /oauth/figma/callback /v1/oauth/figma/exchange /v1/oauth/figma/refresh
+	handle @broker {
+		request_body {
+			max_size 16KiB
+		}
+		reverse_proxy 127.0.0.1:8787 {
+			header_up Host auth.layrune.com
+			header_up X-Forwarded-Proto https
+			header_up -X-Forwarded-Host
+			# Bounded buffering supplies Content-Length for HTTP/2 clients.
+			request_buffers 16KiB
+			transport http {
+				versions 1.1
+				dial_timeout 2s
+				response_header_timeout 12s
+			}
+		}
+	}
+	# /healthz remains loopback-only. Unknown routes never reach the broker.
+	respond 404
+}

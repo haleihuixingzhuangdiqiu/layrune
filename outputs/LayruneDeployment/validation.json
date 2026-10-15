@@ -1,0 +1,57 @@
+{
+  "checkedAt": "2026-10-15T10:23:26.833Z",
+  "node": "v24.16.0",
+  "scope": "Local checks only; not_run is not a pass and exit 0 is not deployment approval.",
+  "results": [
+    {
+      "name": "Node.js 24 or newer",
+      "status": "passed"
+    },
+    {
+      "name": "source layout: FigmaWorkbench/platform/server.mjs",
+      "status": "passed"
+    },
+    {
+      "name": "source layout: FigmaWorkbench/broker/src/server.mjs",
+      "status": "passed"
+    },
+    {
+      "name": "source layout: SigmanWebsite/dist/index.html",
+      "status": "passed"
+    },
+    {
+      "name": "layrune-platform: non-root and hardened",
+      "status": "passed"
+    },
+    {
+      "name": "layrune-broker: non-root and hardened",
+      "status": "passed"
+    },
+    {
+      "name": "production simulation off and persistent directory",
+      "status": "passed"
+    },
+    {
+      "name": "static same-host proxy contract",
+      "status": "passed"
+    },
+    {
+      "name": "backup syntax",
+      "status": "passed"
+    },
+    {
+      "name": "synthetic online SQLite backup regression",
+      "status": "passed"
+    },
+    {
+      "name": "Caddy template provisioning validation",
+      "status": "not_run",
+      "reason": "Caddy binary unavailable"
+    },
+    {
+      "name": "Ubuntu systemd, firewall, live TLS and real OAuth",
+      "status": "not_run",
+      "reason": "No Linux host or registered domain has been provisioned"
+    }
+  ]
+}
