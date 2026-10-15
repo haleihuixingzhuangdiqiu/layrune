@@ -5,6 +5,48 @@ import FigmaWorkbenchCore
 /// Deliberately inaccessible from normal UI. Only a fresh, explicitly named temporary
 /// workspace may host the production review sheet with an entirely in-memory service.
 enum AIReviewFixtureGate {
+    struct Launch: Equatable {
+        let workspace: URL
+        let arguments: [String]
+    }
+
+    enum Disposition: Equatable {
+        case notRequested
+        case accepted(Launch)
+        case rejected
+    }
+
+    /// A rejected explicit fixture request must never be confused with a normal
+    /// launch: restarting a used fixture directory is intentionally rejected.
+    static func classify(arguments: [String], environment: [String: String] = [:],
+                         temporaryRoots: [URL] = [FileManager.default.temporaryDirectory, URL(fileURLWithPath: "/private/tmp", isDirectory: true)],
+                         fileManager: FileManager = .default) -> Disposition {
+        let requested = arguments.contains("--ai-review-fixture") ||
+            environment["LAYRUNE_AI_REVIEW_FIXTURE"] != nil || environment["LAYRUNE_AI_REVIEW_WORKSPACE"] != nil
+        guard requested else { return .notRequested }
+        guard let fixture = launch(arguments: arguments, environment: environment,
+                                   temporaryRoots: temporaryRoots, fileManager: fileManager) else { return .rejected }
+        return .accepted(fixture)
+    }
+
+    /// A temporary QA bundle may supply these two exact values through LSEnvironment.
+    /// Validate before constructing AppModel, so the review host and its supporting
+    /// services share one offline workspace rather than the user's project directory.
+    static func launch(arguments: [String], environment: [String: String] = [:],
+                       temporaryRoots: [URL] = [FileManager.default.temporaryDirectory, URL(fileURLWithPath: "/private/tmp", isDirectory: true)],
+                       fileManager: FileManager = .default) -> Launch? {
+        let mode = environment["LAYRUNE_AI_REVIEW_FIXTURE"]
+        let path = environment["LAYRUNE_AI_REVIEW_WORKSPACE"]
+        var effectiveArguments = arguments
+        if mode != nil || path != nil {
+            guard mode == "1", let path, path.hasPrefix("/"),
+                  !arguments.contains(where: { ["--ai-review-fixture", "--offline-test", "--workspace"].contains($0) }) else { return nil }
+            effectiveArguments += ["--ai-review-fixture", "--offline-test", "--workspace", path]
+        }
+        guard let directory = workspace(arguments: effectiveArguments, temporaryRoots: temporaryRoots, fileManager: fileManager) else { return nil }
+        return Launch(workspace: directory, arguments: effectiveArguments)
+    }
+
     static func workspace(arguments: [String],
                           temporaryRoots: [URL] = [FileManager.default.temporaryDirectory, URL(fileURLWithPath: "/private/tmp", isDirectory: true)],
                           fileManager: FileManager = .default) -> URL? {

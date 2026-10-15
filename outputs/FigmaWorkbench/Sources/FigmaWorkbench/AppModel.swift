@@ -297,8 +297,7 @@ final class AppModel: ObservableObject {
     }
     var windowTitle: String { isTestWorkspace ? L10n.tr("Layrune · 测试工作区", "Layrune · Test workspace") : "Layrune" }
 
-    init() {
-        let args = ProcessInfo.processInfo.arguments
+    init(arguments args: [String] = ProcessInfo.processInfo.arguments) {
         offlineTest = args.contains("--offline-test") || (Bundle.main.object(forInfoDictionaryKey: "FigmaWorkbenchOfflineTest") as? Bool == true)
         if let i = args.firstIndex(of: "--workspace"), args.indices.contains(i + 1) {
             directory = URL(fileURLWithPath: args[i + 1], isDirectory: true)

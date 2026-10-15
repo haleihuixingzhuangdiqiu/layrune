@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Darwin
 import FigmaWorkbenchCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -35,9 +36,18 @@ struct FigmaWorkbenchApp: App {
     private let aiReviewFixtureDirectory: URL?
 
     init() {
-        let fixtureDirectory = AIReviewFixtureGate.workspace(arguments: ProcessInfo.processInfo.arguments)
+        let arguments = ProcessInfo.processInfo.arguments
+        let fixture: AIReviewFixtureGate.Launch?
+        switch AIReviewFixtureGate.classify(arguments: arguments, environment: ProcessInfo.processInfo.environment) {
+        case .notRequested: fixture = nil
+        case .accepted(let accepted): fixture = accepted
+        case .rejected:
+            FileHandle.standardError.write(Data("Layrune: invalid isolated AI review configuration.\n".utf8))
+            exit(EX_USAGE)
+        }
+        let fixtureDirectory = fixture?.workspace
         aiReviewFixtureDirectory = fixtureDirectory
-        let model = AppModel()
+        let model = AppModel(arguments: fixture?.arguments ?? arguments)
         let watch = WatchController(directory: fixtureDirectory ?? model.dataRootDirectory)
         if fixtureDirectory == nil { watch.bind(to: model) }
         let platform = PlatformController(

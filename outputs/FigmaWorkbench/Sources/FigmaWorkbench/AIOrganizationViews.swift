@@ -152,17 +152,28 @@ struct AIOrganizationSheet: View {
                 Button(L10n.tr("服务设置", "Service settings")) { settingsPresented = true }
                     .disabled(controller.isBusy || applying || editingResults)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if editingResults { reviewContent }
-                    else { inputContent }
-                    if controller.isBusy { ProgressView(controller.stage.title) }
-                    else if controller.stage == .cancelled { Label(controller.stage.title, systemImage: "stop.circle").foregroundStyle(.secondary) }
-                    if let count = appliedCount {
-                        Label(L10n.tr("已应用 \(count) 项本地整理修改。", "Applied \(count) local organization changes."), systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    }
-                }.padding(.trailing, 5)
+            if editingResults { reviewToolbar }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if editingResults { reviewContent }
+                        else { inputContent }
+                        if controller.isBusy { ProgressView(controller.stage.title) }
+                        else if controller.stage == .cancelled { Label(controller.stage.title, systemImage: "stop.circle").foregroundStyle(.secondary) }
+                        if let count = appliedCount {
+                            Label(L10n.tr("已应用 \(count) 项本地整理修改。", "Applied \(count) local organization changes."), systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }.padding(.trailing, 5).id("ai.review.top")
+                }
+                .onChange(of: reviewItemID) { _, _ in
+                    // Filtering changes the viewport only. Edits and selection stay
+                    // keyed by suggestion ID, including cards no longer instantiated.
+                    withTransaction(Transaction(animation: nil)) { scroll.scrollTo("ai.review.top", anchor: .top) }
+                }
+                .onChange(of: editingResults) { _, _ in
+                    withTransaction(Transaction(animation: nil)) { scroll.scrollTo("ai.review.top", anchor: .top) }
+                }
             }
             if let error = localError ?? controller.errorMessage {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
@@ -276,39 +287,59 @@ struct AIOrganizationSheet: View {
         }
     }
 
-    private var reviewContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(L10n.tr("对照后选择要保留的修改", "Compare and select changes to keep")).font(.headline)
-                Spacer()
-                Button(reviewItemID.isEmpty ? L10n.tr("选择全部", "Select all") : L10n.tr("选择本分区", "Select this section")) { selectedSuggestions.formUnion(visibleSuggestions.map(\.id)) }
-                Button(reviewItemID.isEmpty ? L10n.tr("取消全选", "Clear selection") : L10n.tr("取消本分区选择", "Clear this section")) { selectedSuggestions.subtract(visibleSuggestions.map(\.id)) }
-            }.disabled(applying || appliedCount != nil)
-            Text(L10n.tr("AI 的说明和依据仅供核对，不代表已经验证正确。修改只写入本地管理记录。", "AI reasons and evidence are for review, not proof of correctness. Changes apply only to local management records."))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if suggestions.isEmpty { Text(L10n.tr("本次没有可应用的建议。", "There are no suggestions to apply.")) }
-            if let request = sentRequest, request.items.count > 1 {
-                Picker(L10n.tr("审核分区", "Review section"), selection: $reviewItemID) {
-                    Text(L10n.tr("全部分区", "All sections")).tag("")
-                    ForEach(request.items, id: \.id) { item in
-                        Text(displayTitle(item)).tag(item.id)
-                    }
-                }.pickerStyle(.menu).id("ai.reviewItem.\(L10n.language.rawValue)")
-                Text(L10n.tr("切换分区保留草稿和选择；底部计数包括所有分区。", "Switching sections keeps edits and selections. The footer counts selections across all sections."))
-                    .font(.caption).foregroundStyle(.secondary)
+    private var reviewToolbar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    reviewScopePicker
+                    Spacer(minLength: 12)
+                    reviewSelectionActions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    reviewScopePicker
+                    HStack { Spacer(minLength: 0); reviewSelectionActions }
+                }
             }
-            ForEach(sentRequest?.items ?? [], id: \.id) { item in
-                if reviewItemID.isEmpty || reviewItemID == item.id {
-                    let itemSuggestions = suggestions.filter { $0.itemID == item.id }
-                    if !itemSuggestions.isEmpty {
-                        HStack {
-                            Text(displayTitle(item)).font(.headline)
-                            Spacer()
-                            Text(L10n.tr("已选 \(itemSuggestions.filter { selectedSuggestions.contains($0.id) }.count) / \(itemSuggestions.count)", "\(itemSuggestions.filter { selectedSuggestions.contains($0.id) }.count) / \(itemSuggestions.count) selected"))
-                                .font(.callout).foregroundStyle(.secondary)
-                        }.padding(.top, 4)
-                        ForEach(itemSuggestions) { suggestion in suggestionCard(suggestion) }
+            Text(L10n.tr("切换保留草稿与选择；底部统计全部分区。请核对 AI 建议后再应用。", "Switching keeps edits and selections; the footer counts all sections. Verify AI suggestions before applying."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+        }
+    }
+
+    @ViewBuilder private var reviewScopePicker: some View {
+        if let request = sentRequest, request.items.count > 1 {
+            Picker(L10n.tr("审核分区", "Review section"), selection: $reviewItemID) {
+                Text(L10n.tr("全部分区", "All sections")).tag("")
+                ForEach(request.items, id: \.id) { item in
+                    Text(displayTitle(item)).tag(item.id)
+                }
+            }.pickerStyle(.menu).id("ai.reviewItem.\(L10n.language.rawValue)")
+                .frame(minWidth: 180, maxWidth: 420, alignment: .leading)
+        } else {
+            Text(L10n.tr("对照后选择修改", "Compare and select changes")).font(.headline)
+        }
+    }
+
+    private var reviewSelectionActions: some View {
+        HStack(spacing: 10) {
+            Button(reviewItemID.isEmpty ? L10n.tr("选择全部", "Select all") : L10n.tr("选择本分区", "Select this section")) { selectedSuggestions.formUnion(visibleSuggestions.map(\.id)) }
+            Button(reviewItemID.isEmpty ? L10n.tr("取消全选", "Clear selection") : L10n.tr("取消本分区选择", "Clear this section")) { selectedSuggestions.subtract(visibleSuggestions.map(\.id)) }
+        }.fixedSize().disabled(applying || appliedCount != nil)
+    }
+
+    @ViewBuilder private var reviewContent: some View {
+        if suggestions.isEmpty { Text(L10n.tr("本次没有可应用的建议。", "There are no suggestions to apply.")) }
+        ForEach(sentRequest?.items ?? [], id: \.id) { item in
+            if reviewItemID.isEmpty || reviewItemID == item.id {
+                let itemSuggestions = suggestions.filter { $0.itemID == item.id }
+                if !itemSuggestions.isEmpty {
+                    HStack {
+                        Text(displayTitle(item)).font(.headline)
+                        Spacer()
+                        Text(L10n.tr("已选 \(itemSuggestions.filter { selectedSuggestions.contains($0.id) }.count) / \(itemSuggestions.count)", "\(itemSuggestions.filter { selectedSuggestions.contains($0.id) }.count) / \(itemSuggestions.count) selected"))
+                            .font(.callout).foregroundStyle(.secondary)
                     }
+                    ForEach(itemSuggestions) { suggestion in suggestionCard(suggestion) }
                 }
             }
         }
