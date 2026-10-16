@@ -15,6 +15,7 @@ struct SectionPointerSurface: NSViewRepresentable {
     let coordinates: SectionCanvasCoordinates
     var enabled = true
     var dragOnly = false
+    var contextClick: (() -> Void)?
     let click: (NSEvent.ModifierFlags) -> Void
     let dragChanged: (CGPoint, CGPoint) -> Void
     let dragEnded: (CGPoint) -> Void
@@ -25,6 +26,7 @@ struct SectionPointerSurface: NSViewRepresentable {
         view.coordinates = coordinates
         view.interactionEnabled = enabled
         view.dragOnly = dragOnly
+        view.contextClick = contextClick
         view.click = click; view.dragChanged = dragChanged
         view.dragEnded = dragEnded; view.dragCancelled = dragCancelled
     }
@@ -34,6 +36,7 @@ final class SectionPointerView: NSView {
     weak var coordinates: SectionCanvasCoordinates?
     var interactionEnabled = true
     var dragOnly = false
+    var contextClick: (() -> Void)?
     var click: ((NSEvent.ModifierFlags) -> Void)?
     var dragChanged: ((CGPoint, CGPoint) -> Void)?
     var dragEnded: ((CGPoint) -> Void)?
@@ -75,7 +78,10 @@ final class SectionPointerView: NSView {
     func cancelTracking() { cancelled = true; dragCancelled?() }
     override func rightMouseDown(with event: NSEvent) {
         if interactionEnabled, event.modifierFlags.contains(.control), !dragOnly { click?(event.modifierFlags) }
-        else { super.rightMouseDown(with: event) }
+        else {
+            if interactionEnabled { contextClick?() }
+            super.rightMouseDown(with: event)
+        }
     }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, downPoint != nil {

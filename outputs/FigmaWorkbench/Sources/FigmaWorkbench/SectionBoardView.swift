@@ -28,7 +28,7 @@ enum SectionPresentation: String, CaseIterable, Identifiable {
     var symbol: String { self == .overview ? "square.grid.2x2" : "rectangle.split.3x1" }
 }
 
-let sectionStatuses: [WorkStatus] = [.notStarted, .inProgress, .blocked, .done]
+let sectionStatuses: [WorkStatus] = WorkStatus.allCases
 let sectionPlatformTags: [(id: String, title: String, symbol: String)] = [
     ("android", "Android", "smartphone"), ("ios", "iOS", "iphone"),
     ("web", "Web", "globe"), ("macos", "macOS", "desktopcomputer")
@@ -42,6 +42,7 @@ enum SectionBoardDropTarget: Hashable {
     case column(String)
     case end
     case folder(String)
+    case folderCard(String)
 }
 
 /// Resolves measured targets without consulting the view hierarchy or changing state.
@@ -63,10 +64,11 @@ enum SectionDropTargetHitTesting {
         }
         let visibleContent = CGRect(x: 0, y: contentTop, width: viewport.width, height: max(0, viewport.height - contentTop))
         for (target, rect) in frames where rect.intersection(visibleContent).contains(point) {
+            if case .folderCard = target { return target }
             if case .card(let id) = target, !ids.contains(id) { return target }
         }
         for (target, rect) in frames where rect.intersection(visibleContent).contains(point) {
-            switch target { case .column, .end: return target; case .card, .folder: break }
+            switch target { case .column, .end: return target; case .card, .folder, .folderCard: break }
         }
         return nil
     }
@@ -107,6 +109,7 @@ private struct SectionMarquee {
 
 struct SectionBoardView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var watch: WatchController
     let presentation: SectionPresentation
     let onOpen: (ModuleRecord) -> Void
     @StateObject private var coordinates = SectionCanvasCoordinates()
@@ -119,8 +122,18 @@ struct SectionBoardView: View {
     @State private var suppressOpenUntil = Date.distantPast
     @State private var viewportWidth: CGFloat = 800
 
+    private var showsFolderStrip: Bool { !model.sectionFolders.isEmpty && !model.isFolderOverview }
     private var visibleModules: [ModuleRecord] {
-        presentation == .overview ? model.modules : sectionStatuses.flatMap { model.orderedModules(status: $0) }
+        let displayed = model.modules
+        guard presentation == .board else { return displayed }
+        let columns = boardColumns(for: displayed)
+        return sectionStatuses.flatMap { columns[$0] ?? [] }
+    }
+    private func boardColumns(for modules: [ModuleRecord]) -> [WorkStatus: [ModuleRecord]] {
+        let grouped = Dictionary(grouping: modules, by: { model.status(for: $0) })
+        return Dictionary(uniqueKeysWithValues: sectionStatuses.map { status in
+            (status, model.orderedModules(grouped[status] ?? [], status: status))
+        })
     }
     private var chosenModules: [ModuleRecord] { visibleModules.filter { selectedIDs.contains($0.id) } }
     private var chosenIDs: [String] { chosenModules.map(\.id) }
@@ -131,22 +144,28 @@ struct SectionBoardView: View {
     }
 
     var body: some View {
+        // Resolve source filters and ordering once for this render. Each card
+        // receives the shared visible selection instead of scanning the list.
+        let displayed = model.modules
+        let columns = presentation == .board ? boardColumns(for: displayed) : [:]
+        let visible = presentation == .board ? sectionStatuses.flatMap { columns[$0] ?? [] } : displayed
+        let chosen = visible.filter { selectedIDs.contains($0.id) }
         VStack(spacing: 0) {
-            selectionToolbar
+            selectionToolbar(visible: visible, chosen: chosen)
             Divider()
             GeometryReader { geometry in
                 let target = drag.flatMap { dropTarget(at: $0.location, excluding: Set($0.ids), viewport: geometry.size) }
                 VStack(spacing: 0) {
-                    if !model.sectionFolders.isEmpty { folderTargets(target: target) }
-                    if presentation == .overview { overview(target: target, viewport: geometry.size) }
-                    else { board(target: target, viewport: geometry.size) }
+                    if showsFolderStrip { folderTargets(target: target) }
+                    if presentation == .overview { overview(target: target, viewport: geometry.size, modules: visible, chosen: chosen) }
+                    else { board(target: target, viewport: geometry.size, columns: columns, chosen: chosen) }
                 }
                 .onAppear { viewportWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in viewportWidth = width }
                 .onPreferenceChange(SectionBoardFramePreference.self) { targetFrames = $0 }
                 .overlay {
                     SectionCanvasEvents(coordinates: coordinates,
-                        cardFrames: targetFrames.compactMap { switch $0.key { case .card, .folder: return $0.value; default: return nil } },
+                        cardFrames: targetFrames.compactMap { switch $0.key { case .card, .folder, .folderCard: return $0.value; default: return nil } },
                         enabled: !model.isBusy,
                         begin: beginMarquee, changed: updateMarquee, ended: { marquee = nil },
                         cancel: cancelInteraction, selectAll: selectAllVisible)
@@ -170,45 +189,47 @@ struct SectionBoardView: View {
             }
             .coordinateSpace(name: sectionBoardCoordinateSpace)
         }
+        .contextMenu {
+            if !chosen.isEmpty {
+                SectionSelectionContextActions(modules: chosen, presentation: presentation).disabled(drag != nil)
+            }
+        }
         .onExitCommand(perform: cancelInteraction)
         .onChange(of: model.isBusy) { _, busy in if busy { cancelDrag(); marquee = nil } }
         .onChange(of: scopeKey) { _, _ in resetSelection() }
         .onChange(of: presentation) { _, _ in resetSelection() }
-        .onChange(of: model.modules.map(\.id)) { _, ids in
+        .onChange(of: displayed.map(\.id)) { _, ids in
             selectedIDs.formIntersection(Set(ids))
             if let drag, !Set(drag.ids).isSubset(of: Set(ids)) { cancelDrag() }
         }
         .onDisappear { resetSelection() }
     }
 
-    private var selectionToolbar: some View {
+    private func selectionToolbar(visible: [ModuleRecord], chosen: [ModuleRecord]) -> some View {
         Group {
             if selectionMode || !selectedIDs.isEmpty {
-                ViewThatFits(in: .horizontal) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 12) {
                         selectionModeButton
                         selectionCount
-                        selectAllButton
-                        Spacer(minLength: 4)
-                        batchActions.fixedSize().disabled(model.isBusy || selectedIDs.isEmpty)
+                        statusBatchMenu(chosenCount: chosen.count)
+                        hideBatchButton(chosenCount: chosen.count)
+                        MoveSectionsToFolderMenu(ids: chosen.map(\.id))
+                        Menu {
+                            selectAllButton(visibleCount: visible.count)
+                            Divider()
+                            batchActions(selected: chosen).disabled(chosen.isEmpty)
+                            Divider()
+                            undoBatchButton
+                        } label: { Label(L10n.tr("更多", "More"), systemImage: "ellipsis.circle") }
+                        .fixedSize()
+                        Spacer(minLength: 0)
                         undoBatchButton
                     }
-                    HStack(spacing: 12) {
-                        selectionModeButton
-                        selectionCount
-                        Spacer(minLength: 4)
-                        Menu {
-                            selectAllButton
-                            Divider()
-                            batchActions.disabled(model.isBusy || selectedIDs.isEmpty)
-                            Divider()
-                            if chosenModules.count > 20 { Text(L10n.tr("AI 每次最多选 20 个", "AI supports up to 20 at once")) }
-                            undoBatchButton
-                            Button(L10n.tr("取消选择", "Clear selection"), action: resetSelection)
-                        } label: { Label(L10n.tr("批量操作", "Batch actions"), systemImage: "ellipsis.circle") }
-                        .fixedSize()
-                    }
-                }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .disabled(model.isBusy || watch.saving)
+                }.scrollIndicators(.hidden)
+
             } else {
                 HStack(spacing: 12) {
                     selectionModeButton
@@ -232,16 +253,16 @@ struct SectionBoardView: View {
         Button {
             if selectionMode { resetSelection() } else { selectionMode = true }
         } label: {
-            Label(selectionMode ? L10n.tr("结束选择", "Done selecting") : L10n.tr("批量选择", "Select sections"), systemImage: selectionMode ? "checkmark.circle.fill" : "checkmark.circle")
+            Label(selectionMode ? L10n.tr("完成", "Done") : L10n.tr("批量选择", "Select sections"), systemImage: selectionMode ? "checkmark.circle.fill" : "checkmark.circle")
         }.buttonStyle(.bordered).fixedSize()
     }
     private var selectionCount: some View {
-        Text(L10n.tr("已选 \(selectedIDs.count) 个分区", "\(selectedIDs.count) sections selected"))
+        Text(L10n.tr("已选 \(selectedIDs.count) 项", "\(selectedIDs.count) selected"))
             .font(.system(size: 13, weight: .semibold)).monospacedDigit().fixedSize()
     }
-    private var selectAllButton: some View {
+    private func selectAllButton(visibleCount: Int) -> some View {
         Button(L10n.tr("全选当前列表", "Select all shown"), action: selectAllVisible).buttonStyle(.link)
-            .disabled(model.isBusy || visibleModules.isEmpty).fixedSize()
+            .disabled(model.isBusy || visibleCount == 0).fixedSize()
     }
     @ViewBuilder private var undoBatchButton: some View {
         if model.sectionBatchUndoAvailable {
@@ -249,19 +270,26 @@ struct SectionBoardView: View {
                 .disabled(model.isBusy).fixedSize()
         }
     }
-    @ViewBuilder private var batchActions: some View {
-        if chosenIDs.count >= 2 {
-            Button {
-                model.folderSheet = .init(kind: .create, projectID: model.selectedProjectID, sectionIDs: chosenIDs)
-            } label: {
-                Label(L10n.tr("合并到文件夹…", "Group into folder…"), systemImage: "folder.badge.plus")
-            }
-            .help(L10n.tr("将所选分区收纳到一个本地文件夹，保留各自的预览和进度", "Group selected sections in one local folder while keeping their individual previews and progress"))
-        }
-        MoveSectionsToFolderMenu(ids: chosenIDs)
+    private func statusBatchMenu(chosenCount: Int) -> some View {
         Menu {
-            ForEach(sectionStatuses) { status in Button(status.title) { model.batchSetStatus(ids: chosenIDs, status: status) } }
-        } label: { Label(L10n.tr("状态", "Status"), systemImage: "circle.lefthalf.filled") }
+            ForEach(sectionStatuses) { status in
+                Button { model.batchSetStatus(ids: chosenIDs, status: status) } label: {
+                    Label(status.title, systemImage: sectionStatusIcon(status))
+                }
+            }
+        } label: { Label(L10n.tr("修改状态", "Set status"), systemImage: "circle.lefthalf.filled") }
+        .disabled(chosenCount == 0).fixedSize()
+        .help(L10n.tr("只修改当前选中的分区", "Changes only selected sections"))
+    }
+    private func hideBatchButton(chosenCount: Int) -> some View {
+        Button {
+            watch.setHidden(modules: chosenModules, projectID: model.selectedProjectID, hidden: model.filter != .hidden)
+        } label: {
+            Label(model.filter == .hidden ? L10n.tr("恢复显示", "Unhide") : L10n.tr("隐藏", "Hide"), systemImage: model.filter == .hidden ? "eye" : "eye.slash")
+        }.disabled(chosenCount == 0 || watch.saving).fixedSize()
+            .help(L10n.tr("仅影响本机列表；在左侧「已隐藏」可恢复，设计与进度保留。", "Only affects local lists. Restore from Hidden; designs and progress are preserved."))
+    }
+    @ViewBuilder private func batchActions(selected: [ModuleRecord]) -> some View {
         Menu {
             Button(L10n.tr("关注所选分区", "Star selected")) { model.batchSetStarred(ids: chosenIDs, starred: true) }
             Button(L10n.tr("取消关注", "Unstar selected")) { model.batchSetStarred(ids: chosenIDs, starred: false) }
@@ -278,13 +306,13 @@ struct SectionBoardView: View {
             Button(L10n.tr("移到最前", "Move to start")) { moveSelectedToEdge(end: false) }
             Button(L10n.tr("移到最后", "Move to end")) { moveSelectedToEdge(end: true) }
         } label: { Label(L10n.tr("排序", "Reorder"), systemImage: "arrow.up.arrow.down") }
-        .disabled(presentation == .board && Set(chosenModules.map { model.status(for: $0) }).count > 1)
+        .disabled(presentation == .board && Set(selected.map { model.status(for: $0) }).count > 1)
         .help(presentation == .board ? L10n.tr("看板排序请先选择同一状态列的分区；跨列可直接拖动", "To reorder the board, select sections in one status column; drag to move across columns") : L10n.tr("调整本机顺序，不改变开发状态", "Change local order without changing status"))
         Button { model.presentAIOrganization(modules: chosenModules, preselectAll: true) } label: {
             Label(L10n.tr("AI 整理…", "Organize with AI…"), systemImage: "sparkles")
         }
         .help(L10n.tr("仅整理所选分区，生成后先对比确认；每次最多 20 个", "Only selected sections; review changes before applying. Up to 20 per batch."))
-        .disabled(chosenModules.count > 20)
+        .disabled(selected.count > 20)
     }
     private func moveSelectedToEdge(end: Bool) {
         if presentation == .overview {
@@ -301,16 +329,75 @@ struct SectionBoardView: View {
         SectionGridLayout(availableWidth: Double(width), preferredColumns: model.preferences.sectionGridColumns,
                           preferredCardWidth: model.preferences.sectionCardWidth)
     }
-    private func overview(target: SectionBoardDropTarget?, viewport: CGSize) -> some View {
+    private func overview(target: SectionBoardDropTarget?, viewport: CGSize, modules: [ModuleRecord], chosen: [ModuleRecord]) -> some View {
         let layout = gridLayout(width: viewport.width)
         return ScrollView {
+            if model.isFolderOverview { folderGrid(target: target) }
+            if !modules.isEmpty && model.isFolderOverview && !model.visibleFolders.isEmpty {
+                Text(L10n.tr("未归档分区", "Unfiled sections")).font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.top, 8)
+            }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: layout.gap), count: layout.effectiveColumns), alignment: .leading, spacing: 20) {
-                ForEach(model.modules) { module in card(module, compact: false, target: target, previewHeight: layout.previewHeight) }
+                ForEach(modules) { module in
+                    card(module, compact: false, target: target, previewHeight: layout.previewHeight,
+                         contextModules: selectedIDs.contains(module.id) ? chosen : [module])
+                }
             }
             .padding(.horizontal, layout.effectiveHorizontalInset).padding(.vertical, 24)
-            endTarget(targeted: target == .end, status: nil)
-                .padding(.horizontal, layout.effectiveHorizontalInset).padding(.bottom, 24).sectionBoardTarget(.end)
+            if !modules.isEmpty {
+                endTarget(targeted: target == .end, status: nil)
+                    .padding(.horizontal, layout.effectiveHorizontalInset).padding(.bottom, 24).sectionBoardTarget(.end)
+            }
         }
+    }
+    private func folderGrid(target: SectionBoardDropTarget?) -> some View {
+        let folders = model.visibleFolders
+        let ownership = model.folderOwnership
+        let reviewCounts = model.folderReviewCounts
+        let matches = Dictionary(grouping: model.folderMatchingModules, by: { ownership[$0.id] ?? "" }).mapValues(\.count)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+            ForEach(folders) { folder in
+                VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    Button { model.selectFolder(folder.id, preservingFilters: true) } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.fill").font(.system(size: 28)).foregroundStyle(FigmanStyle.accent)
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text(folder.title).font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                                Text(model.hasSectionCriteria
+                                     ? L10n.tr("\(matches[folder.id, default: 0]) 项匹配 · 打开查看", "\(matches[folder.id, default: 0]) matches · Open folder")
+                                     : L10n.tr("\(folder.sectionIDs.count) 个分区 · 打开查看", "\(folder.sectionIDs.count) sections · Open folder"))
+                                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.vertical, 14).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(model.isBusy || drag != nil)
+                        .accessibilityLabel(L10n.tr("打开文件夹 \(folder.title)", "Open folder \(folder.title)"))
+                    Menu { SectionFolderActions(folder: folder) } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).fixedSize().disabled(model.isBusy)
+                        .accessibilityLabel(L10n.tr("管理文件夹 \(folder.title)", "Manage folder \(folder.title)"))
+                }
+                HStack {
+                    SectionFolderStatusMenu(folder: folder)
+                    Spacer()
+                    Text(L10n.tr("文件夹", "Folder")).font(.caption).foregroundStyle(.secondary)
+                }.padding(.bottom, 14)
+                if reviewCounts[folder.id, default: 0] > 0 {
+                    Button { model.showFolderReview(folder) } label: {
+                        Label(L10n.tr("\(reviewCounts[folder.id, default: 0]) 项设计更新 · 待复核", "\(reviewCounts[folder.id, default: 0]) design updates · Review needed"), systemImage: "arrow.triangle.branch")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.orange)
+                            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                    }.buttonStyle(.plain).disabled(model.isBusy || drag != nil).padding(.bottom, 12)
+                }
+                }.padding(.horizontal, 16)
+                    .frame(minHeight: 114)
+                    .background(target == .folderCard(folder.id) ? FigmanStyle.selection : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(target == .folderCard(folder.id) ? FigmanStyle.accent : Color.secondary.opacity(0.18), lineWidth: target == .folderCard(folder.id) ? 2 : 1))
+                    .sectionBoardTarget(.folderCard(folder.id))
+                    .contextMenu { SectionFolderActions(folder: folder) }
+            }
+        }.padding(.horizontal, 24).padding(.top, folders.isEmpty ? 0 : 20).padding(.bottom, folders.isEmpty ? 0 : 12)
     }
     private func folderTargets(target: SectionBoardDropTarget?) -> some View {
         ScrollView(.horizontal) {
@@ -332,16 +419,22 @@ struct SectionBoardView: View {
             .help(L10n.tr("点击查看；拖入分区可收纳到这里", "Click to view; drop sections here to organize"))
             .sectionBoardTarget(.folder(id))
     }
-    private func board(target: SectionBoardDropTarget?, viewport: CGSize) -> some View {
+    private func board(target: SectionBoardDropTarget?, viewport: CGSize, columns: [WorkStatus: [ModuleRecord]], chosen: [ModuleRecord]) -> some View {
         ScrollView([.horizontal, .vertical]) {
+            VStack(alignment: .leading, spacing: 0) {
+            if model.isFolderOverview { folderGrid(target: target).frame(width: viewport.width) }
             HStack(alignment: .top, spacing: 16) {
                 ForEach(sectionStatuses) { status in
+                    let modules = columns[status] ?? []
                     LazyVStack(alignment: .leading, spacing: 14) {
                         HStack {
                             SectionStatusBadge(status: status).font(FigmanStyle.bodyFont.weight(.semibold))
-                            Spacer(); Text("\(model.orderedModules(status: status).count)").font(FigmanStyle.detailFont.monospacedDigit()).foregroundStyle(.secondary)
+                            Spacer(); Text("\(modules.count)").font(FigmanStyle.detailFont.monospacedDigit()).foregroundStyle(.secondary)
                         }.padding(.horizontal, 3)
-                        ForEach(model.orderedModules(status: status)) { module in card(module, compact: true, target: target) }
+                        ForEach(modules) { module in
+                            card(module, compact: true, target: target,
+                                 contextModules: selectedIDs.contains(module.id) ? chosen : [module])
+                        }
                         endTarget(targeted: target == .column(status.rawValue), status: status).sectionBoardTarget(.column(status.rawValue))
                     }
                     .padding(12).frame(width: max(260, (viewport.width - 96) / 4))
@@ -349,10 +442,12 @@ struct SectionBoardView: View {
                 }
             }
             .padding(24).frame(minWidth: viewport.width, minHeight: viewport.height, alignment: .topLeading)
+            }
         }
     }
-    private func card(_ module: ModuleRecord, compact: Bool, target: SectionBoardDropTarget?, previewHeight: Double? = nil) -> some View {
-        SectionCard(module: module, compact: compact, presentation: presentation, onOpen: { click($0, modifiers: NSEvent.modifierFlags) },
+    private func card(_ module: ModuleRecord, compact: Bool, target: SectionBoardDropTarget?, previewHeight: Double? = nil, contextModules: [ModuleRecord]) -> some View {
+        SectionCard(module: module, compact: compact, presentation: presentation, onOpen: { click($0, modifiers: NSEvent.modifierFlags) }, onPreview: onOpen,
+            contextModules: contextModules, onContextSelection: { prepareContextSelection(module) },
             detailInteractionDisabled: drag != nil, previewHeight: previewHeight, selected: selectedIDs.contains(module.id), selectionMode: selectionMode,
             onToggleSelection: { click(module, modifiers: NSEvent.modifierFlags.union(.command)) }, coordinates: coordinates,
             onPointerClick: { click(module, modifiers: $0) },
@@ -365,6 +460,13 @@ struct SectionBoardView: View {
                 }
             }
             .sectionBoardTarget(.card(module.id))
+    }
+    private func prepareContextSelection(_ module: ModuleRecord) {
+        guard !model.isBusy, drag == nil else { return }
+        focusSelectionCanvas()
+        selectedIDs = Set(SectionContextSelection.ids(clickedID: module.id, selectedIDs: selectedIDs, visibleIDs: visibleModules.map(\.id)))
+        selectionMode = !selectedIDs.isEmpty
+        selectionAnchor = module.id
     }
     private func endTarget(targeted: Bool, status: WorkStatus?) -> some View {
         HStack(spacing: 8) {
@@ -385,16 +487,24 @@ struct SectionBoardView: View {
             } else { selectedIDs.insert(module.id); selectionAnchor = module.id }
             selectionMode = true
         } else if selectionMode || modifiers.contains(.command) || modifiers.contains(.control) { toggleSelection(module.id) }
+        else if !model.browsableChildSections(for: module).isEmpty { model.enterSection(module) }
         else { onOpen(module) }
     }
     private func toggleSelection(_ id: String) {
         guard drag == nil, !model.isBusy else { return }
+        focusSelectionCanvas()
         selectionMode = true; selectionAnchor = id
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
     }
     private func selectAllVisible() {
         guard !model.isBusy else { return }
+        focusSelectionCanvas()
         selectionMode = true; selectedIDs = Set(visibleModules.map(\.id)); selectionAnchor = visibleModules.first?.id
+    }
+    private func focusSelectionCanvas() {
+        // Checkbox and context-menu clicks are SwiftUI controls and otherwise leave
+        // keyboard focus in the sidebar. Keep Escape and Cmd-A with this selection.
+        if let view = coordinates.view { view.window?.makeFirstResponder(view) }
     }
     private func beginMarquee(_ point: CGPoint, modifiers: NSEvent.ModifierFlags) {
         guard drag == nil else { return }
@@ -417,7 +527,7 @@ struct SectionBoardView: View {
     }
     private func dropTarget(at point: CGPoint, excluding ids: Set<String>, viewport: CGSize) -> SectionBoardDropTarget? {
         SectionDropTargetHitTesting.target(at: point, excluding: ids, frames: targetFrames, viewport: viewport,
-                                           folderStripHeight: model.sectionFolders.isEmpty ? 0 : sectionFolderStripHeight)
+                                           folderStripHeight: showsFolderStrip ? sectionFolderStripHeight : 0)
     }
     private func updateDrag(module: ModuleRecord, point: CGPoint, start: CGPoint) {
         guard !model.isBusy else { return }
@@ -441,7 +551,7 @@ struct SectionBoardView: View {
         case .column(let status):
             if let status = WorkStatus(rawValue: status) { model.moveModules(ids: drag.ids, to: status, beforeID: nil) }
         case .end: model.reorderModules(ids: drag.ids, beforeID: nil)
-        case .folder(let id): model.moveToFolder(ids: drag.ids, folderID: id.isEmpty ? nil : id)
+        case .folder(let id), .folderCard(let id): model.moveToFolder(ids: drag.ids, folderID: id.isEmpty ? nil : id)
         }
         SectionDragDiagnostics.record("gesture-applied", ["node": drag.module.nodeID, "count": "\(drag.ids.count)"])
     }
@@ -483,6 +593,9 @@ struct SectionCard: View {
     let compact: Bool
     var presentation: SectionPresentation = .board
     let onOpen: (ModuleRecord) -> Void
+    var onPreview: ((ModuleRecord) -> Void)?
+    var contextModules: [ModuleRecord] = []
+    var onContextSelection: (() -> Void)?
     var detailInteractionDisabled = false
     var previewHeight: Double?
     var selected = false
@@ -497,6 +610,7 @@ struct SectionCard: View {
 
     var body: some View {
         let group = model.sectionGroup(for: module)
+        let childCount = model.browsableChildSections(for: module).count
         VStack(alignment: .leading, spacing: 0) {
             Button { onOpen(module) } label: {
                 SectionThumbnail(fileKey: module.fileKey, nodeID: module.nodeID, name: module.name, height: previewHeight ?? (compact ? 176 : 252))
@@ -535,14 +649,16 @@ struct SectionCard: View {
                     .help(model.progress(for: module).starred ? L10n.tr("取消关注", "Unstar") : L10n.tr("关注分区", "Star section"))
                     .accessibilityLabel(model.progress(for: module).starred ? L10n.tr("取消关注", "Unstar") : L10n.tr("关注分区", "Star section"))
                 }
-                Text(model.query.isEmpty && model.filter == .all && model.platformFilter == nil ? module.pageName : module.path)
+                Text(model.hasSectionCriteria || model.filter != .all || group?.parentSectionID != nil ? module.path : module.pageName)
                     .font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(1).help(module.path)
                 HStack(spacing: 13) {
                     Label(L10n.tr("\(group?.screens.count ?? 0) 子页面", "\(group?.screens.count ?? 0) screens"), systemImage: "rectangle.on.rectangle")
                     Label(L10n.tr("\(group?.annotations.count ?? 0) 说明", "\(group?.annotations.count ?? 0) notes"), systemImage: "text.bubble")
                 }.font(FigmanStyle.detailFont).foregroundStyle(.secondary)
                 if model.platformProgress(for: module).needsReview {
-                    Label(L10n.tr("设计已更新 · 待复核", "Design updated · Review needed"), systemImage: "arrow.triangle.branch").font(FigmanStyle.detailFont).foregroundStyle(.orange)
+                    Label(L10n.tr("设计已更新 · 待复核", "Design updated · Review needed"), systemImage: "arrow.triangle.branch")
+                        .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange)
+                        .padding(.horizontal, 9).padding(.vertical, 6).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                 }
                 PlatformTagChips(module: module, editable: false)
                 HStack {
@@ -551,15 +667,15 @@ struct SectionCard: View {
                         .overlay { pointerSurface(dragOnly: true) }
                         .help(L10n.tr("拖动排序；在进度看板中可跨列调整状态", "Drag to reorder; move across board columns to change status"))
                         .accessibilityLabel(L10n.tr("拖动分区 \(module.name)", "Drag section \(module.name)"))
-                    if !(group?.childSectionIDs.isEmpty ?? true) {
+                    if childCount > 0 {
                         Button { model.enterSection(module) } label: {
-                            Label(L10n.tr("\(group?.childSectionIDs.count ?? 0) 个子分区", "\(group?.childSectionIDs.count ?? 0) subsections"), systemImage: "folder").font(FigmanStyle.detailFont)
+                            Label(L10n.tr("进入 \(childCount) 个子分区", "Open \(childCount) subsections"), systemImage: "folder.fill").font(FigmanStyle.detailFont.weight(.semibold))
                         }.buttonStyle(.link).disabled(detailInteractionDisabled || selectionMode || previewOnly)
                     } else if module.isHidden {
                         Label(L10n.tr("隐藏来源", "Hidden in source"), systemImage: "eye.slash").font(FigmanStyle.detailFont).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Menu { SectionActionItems(module: module, presentation: presentation, onOpen: onOpen) } label: { Image(systemName: "ellipsis").frame(width: 25, height: 22) }
+                    Menu { contextActions } label: { Image(systemName: "ellipsis").frame(width: 25, height: 22) }
                         .menuStyle(.borderlessButton).fixedSize().disabled(detailInteractionDisabled || previewOnly)
                         .help(L10n.tr("分区操作与排序", "Section actions & ordering"))
                         .accessibilityLabel(L10n.tr("\(module.name) 的操作与排序", "Actions & ordering for \(module.name)"))
@@ -570,12 +686,30 @@ struct SectionCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? FigmanStyle.accent : Color.secondary.opacity(0.14), lineWidth: selected ? 2 : 1))
         .shadow(color: .black.opacity(0.025), radius: 6, y: 3)
-        .contextMenu { SectionActionItems(module: module, presentation: presentation, onOpen: onOpen) }
+        .contextMenu { contextActions }
         .accessibilityValue(selected ? L10n.tr("已选中", "Selected") : L10n.tr("未选中", "Not selected"))
+    }
+    @ViewBuilder private var contextActions: some View {
+        if !contextModules.isEmpty {
+            if contextModules.count == 1 {
+                Button(L10n.tr("打开分区", "Open section")) {
+                    if !model.browsableChildSections(for: module).isEmpty { model.enterSection(module) }
+                    else { (onPreview ?? onOpen)(module) }
+                }
+                if !model.browsableChildSections(for: module).isEmpty, let onPreview {
+                    Button(L10n.tr("查看整体预览", "Preview whole section")) { onPreview(module) }
+                }
+                Button(L10n.tr("编辑标题与简介…", "Edit title & summary…")) { model.presentSectionInfoEditor(module) }.disabled(model.isBusy)
+                Divider()
+            }
+            SectionSelectionContextActions(modules: contextModules, presentation: presentation).disabled(detailInteractionDisabled)
+        } else {
+            SectionActionItems(module: module, presentation: presentation, onOpen: onOpen, onPreview: onPreview)
+        }
     }
     @ViewBuilder private func pointerSurface(dragOnly: Bool = false) -> some View {
         if let coordinates, !previewOnly {
-            SectionPointerSurface(coordinates: coordinates, enabled: !model.isBusy, dragOnly: dragOnly,
+            SectionPointerSurface(coordinates: coordinates, enabled: !model.isBusy, dragOnly: dragOnly, contextClick: onContextSelection,
                 click: { onPointerClick?($0) }, dragChanged: { onPointerDragChanged?($0, $1) },
                 dragEnded: { onPointerDragEnded?($0) }, dragCancelled: { onPointerDragCancelled?() })
                 .accessibilityHidden(true)
@@ -589,14 +723,21 @@ struct SectionActionItems: View {
     let module: ModuleRecord
     let presentation: SectionPresentation
     let onOpen: (ModuleRecord) -> Void
+    var onPreview: ((ModuleRecord) -> Void)?
 
     var body: some View {
+        if !model.browsableChildSections(for: module).isEmpty, let onPreview {
+            Button(L10n.tr("查看整体预览", "Preview whole section")) { onPreview(module) }
+        }
         Button(L10n.tr("打开分区", "Open section")) { onOpen(module) }
+        Button(L10n.tr("编辑标题与简介…", "Edit title & summary…")) { model.presentSectionInfoEditor(module) }.disabled(model.isBusy)
         MoveSectionsToFolderMenu(ids: [module.id])
         Button(L10n.tr("在 Figma 中打开", "Open in Figma")) { model.openSource(module) }
         WatchNodeActions(projectID: model.selectedProjectID, projectName: model.currentProjectName,
             fileKey: module.fileKey, nodeID: module.nodeID, title: module.name, kind: .section)
-        Button(L10n.tr("隐藏此分区", "Hide this section")) { watch.hide(module, projectID: model.selectedProjectID) }
+        Button(model.filter == .hidden ? L10n.tr("恢复显示", "Unhide") : L10n.tr("隐藏此分区", "Hide this section")) {
+            watch.setHidden(modules: [module], projectID: model.selectedProjectID, hidden: model.filter != .hidden)
+        }
             .disabled(model.isBusy)
         Divider()
         ForEach(sectionStatuses) { status in
@@ -731,6 +872,7 @@ struct SectionStatusBadge: View {
 struct SectionDetailSheet: View {
     @Environment(\.openWindow) private var openWindow
     @State private var organizationSession: AIOrganizationSession?
+    @State private var editingInfo: SectionInfoEditRequest?
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var watch: WatchController
     @Environment(\.dismiss) private var dismiss
@@ -802,8 +944,10 @@ struct SectionDetailSheet: View {
                 .pickerStyle(.segmented).frame(maxWidth: 570)
                 Spacer(minLength: 0)
                 if model.platformProgress(for: module).needsReview {
-                    Label(L10n.tr("设计已更新 · 待复核", "Design updated · Review needed"), systemImage: "arrow.triangle.branch")
-                        .font(FigmanStyle.detailFont).foregroundStyle(.orange)
+                    Button { tabSelection.wrappedValue = 3 } label: {
+                        Label(L10n.tr("设计已更新 · 去复核", "Design updated · Review now"), systemImage: "arrow.triangle.branch")
+                            .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange)
+                    }.buttonStyle(.bordered).disabled(model.isBusy)
                 }
             }
             .padding(.horizontal, 24).padding(.vertical, 14)
@@ -860,6 +1004,7 @@ struct SectionDetailSheet: View {
             NodeImageSheet(fileKey: module.fileKey, node: node)
         }
         .sheet(item: $organizationSession) { session in AIOrganizationReviewHost(session: session) }
+        .sheet(item: $editingInfo) { request in SectionInfoEditor(request: request) }
         .sheet(isPresented: $editingAIInstructions) { AIInstructionsEditor(editingDefaults: false) }
         .sheet(isPresented: $codexPresented) {
             if let export = model.lastAIExportURL {
@@ -914,6 +1059,7 @@ struct SectionDetailSheet: View {
                         openWindow(id: "ai-chat")
                     }
                 } label: { Label("AI", systemImage: "sparkles") }.disabled(model.isBusy)
+                Button { editingInfo = model.makeSectionInfoEditRequest(for: module) } label: { Label(L10n.tr("编辑", "Edit"), systemImage: "pencil") }.disabled(model.isBusy)
                 Button(L10n.tr("关联 PRD", "Link PRD")) { prdPresented = true }.disabled(model.isBusy)
                 Button { model.exportAIContext(for: module) } label: {
                     Label(model.authorizingFeature ? L10n.tr("正在验证…", "Checking access…") : model.exportPhase == nil ? L10n.tr("导出给 AI", "Export for AI") : (model.exportCancelling ? L10n.tr("正在取消…", "Cancelling…") : L10n.tr("导出中…", "Exporting…")), systemImage: "square.and.arrow.up")
@@ -1686,10 +1832,10 @@ struct SectionNotesEditor: View {
 }
 
 func sectionStatusColor(_ status: WorkStatus) -> Color {
-    switch status { case .notStarted: return .secondary; case .inProgress: return .blue; case .blocked: return .orange; case .done: return .green }
+    switch status { case .notStarted: return .secondary; case .planned: return .purple; case .inProgress: return .blue; case .blocked: return .orange; case .done: return .green }
 }
 func sectionStatusIcon(_ status: WorkStatus) -> String {
-    switch status { case .notStarted: return "circle.dashed"; case .inProgress: return "circle.lefthalf.filled"; case .blocked: return "pause.circle"; case .done: return "checkmark.circle.fill" }
+    switch status { case .notStarted: return "circle.dashed"; case .planned: return "calendar.badge.clock"; case .inProgress: return "circle.lefthalf.filled"; case .blocked: return "pause.circle"; case .done: return "checkmark.circle.fill" }
 }
 func platformTitle(_ value: String) -> String { sectionPlatformTags.first { $0.id == value }?.title ?? value }
 private enum SectionDragDiagnostics {

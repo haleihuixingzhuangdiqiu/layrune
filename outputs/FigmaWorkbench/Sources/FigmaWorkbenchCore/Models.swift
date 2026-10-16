@@ -11,10 +11,16 @@ public enum DevPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum WorkStatus: String, Codable, CaseIterable, Identifiable, Sendable {
-    case notStarted, inProgress, done, blocked
+    case notStarted, planned, inProgress, blocked, done
     public var id: String { rawValue }
     public var title: String {
-        switch self { case .notStarted: return L10n.tr("未开始", "Not started"); case .inProgress: return L10n.tr("进行中", "In progress"); case .done: return L10n.tr("已完成", "Done"); case .blocked: return L10n.tr("受阻", "Blocked") }
+        switch self {
+        case .notStarted: return L10n.tr("未开始", "Not started")
+        case .planned: return L10n.tr("待排期", "Awaiting schedule")
+        case .inProgress: return L10n.tr("进行中", "In progress")
+        case .blocked: return L10n.tr("受阻", "Blocked")
+        case .done: return L10n.tr("已完成", "Done")
+        }
     }
 }
 

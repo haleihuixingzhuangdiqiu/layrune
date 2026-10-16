@@ -34,6 +34,34 @@ public struct WatchHiddenSection: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public enum WatchHiddenBatchError: LocalizedError {
+    case invalidSelection, changedSinceBatch
+    public var errorDescription: String? {
+        switch self {
+        case .invalidSelection:
+            return L10n.tr("隐藏范围无效，请在当前项目重新选择分区。", "The visibility selection is invalid. Select sections in the current project again.")
+        case .changedSinceBatch:
+            return L10n.tr("这些分区的隐藏状态已有新变化，已停止撤销，保留最新记录。", "These sections' visibility changed again. Undo stopped to preserve the latest records.")
+        }
+    }
+}
+
+/// An in-memory undo token owns only changed visibility records, never subscriptions,
+/// notifications, or the entire watch-state snapshot.
+public struct WatchHiddenBatchUndo: Sendable {
+    public let projectID: String
+    public let hidden: Bool
+    public var count: Int { changes.count }
+    public var changedIDs: Set<String> { Set(changes.map(\.id)) }
+    fileprivate struct Change: Sendable {
+        let id: String
+        let before: WatchHiddenSection?
+        let after: WatchHiddenSection?
+    }
+    fileprivate let changes: [Change]
+    fileprivate let previousOrder: [String]
+}
+
 public struct WatchNotificationPreferences: Codable, Equatable, Sendable {
     /// System permission is requested by the app only after the user turns this on.
     public var systemNotifications = false
@@ -139,6 +167,47 @@ public struct WatchState: Codable, Sendable {
         guard !hiddenSections.contains(where: { $0.id == value.id }) else { return }; hiddenSections.append(value)
     }
     public mutating func restoreHidden(_ id: String) { hiddenSections.removeAll { $0.id == id } }
+    /// Apply one project-scoped visibility command. Existing matching states are no-ops.
+    /// The caller persists the resulting state exactly once, after this returns.
+    public mutating func setHidden(_ sections: [WatchHiddenSection], projectID: String, hidden: Bool) throws -> WatchHiddenBatchUndo? {
+        guard !projectID.isEmpty, sections.allSatisfy({
+            $0.projectID == projectID && !$0.fileKey.isEmpty && !$0.nodeID.isEmpty
+        }), Set(hiddenSections.map(\.id)).count == hiddenSections.count else { throw WatchHiddenBatchError.invalidSelection }
+        let current = Dictionary(uniqueKeysWithValues: hiddenSections.map { ($0.id, $0) })
+        var seen: Set<String> = []
+        let selected = sections.filter { seen.insert($0.id).inserted }
+        let changes = selected.compactMap { section -> WatchHiddenBatchUndo.Change? in
+            let before = current[section.id]
+            guard hidden != (before != nil) else { return nil }
+            return WatchHiddenBatchUndo.Change(id: section.id, before: before, after: hidden ? section : nil)
+        }
+        guard !changes.isEmpty else { return nil }
+        let undo = WatchHiddenBatchUndo(projectID: projectID, hidden: hidden, changes: changes, previousOrder: hiddenSections.map(\.id))
+        let changed = Set(changes.map(\.id))
+        hiddenSections.removeAll { changed.contains($0.id) }
+        hiddenSections.append(contentsOf: changes.compactMap(\.after))
+        return undo
+    }
+    /// Validate every owned record before changing any. Unrelated later changes survive.
+    public mutating func undoHiddenBatch(_ undo: WatchHiddenBatchUndo) throws {
+        guard Set(hiddenSections.map(\.id)).count == hiddenSections.count else { throw WatchHiddenBatchError.changedSinceBatch }
+        let current = Dictionary(uniqueKeysWithValues: hiddenSections.map { ($0.id, $0) })
+        guard undo.changes.allSatisfy({ current[$0.id] == $0.after }) else { throw WatchHiddenBatchError.changedSinceBatch }
+        let changed = undo.changedIDs
+        hiddenSections.removeAll { changed.contains($0.id) }
+        let priorValues = Dictionary(uniqueKeysWithValues: undo.changes.compactMap { change in change.before.map { (change.id, $0) } })
+        for (position, id) in undo.previousOrder.enumerated() {
+            guard let previous = priorValues[id] else { continue }
+            let following = Set(undo.previousOrder.dropFirst(position + 1))
+            if let index = hiddenSections.firstIndex(where: { following.contains($0.id) }) {
+                hiddenSections.insert(previous, at: index)
+            } else {
+                let preceding = Set(undo.previousOrder.prefix(position))
+                let index = hiddenSections.lastIndex(where: { preceding.contains($0.id) }).map { $0 + 1 } ?? hiddenSections.endIndex
+                hiddenSections.insert(previous, at: index)
+            }
+        }
+    }
     public mutating func markRead(_ id: String, at date: Date = Date()) {
         guard let i = notices.firstIndex(where: { $0.id == id }) else { return }; notices[i].readAt = date
     }

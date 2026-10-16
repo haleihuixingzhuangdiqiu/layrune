@@ -279,7 +279,7 @@ final class CoreTests: XCTestCase {
                 XCTAssertEqual(state.progress[id]?.notes, "实现边界与待办")
                 XCTAssertEqual(state.progress[id]?.platformTags, ["android", "ios"])
                 XCTAssertEqual(state.progress[id]?.starred, true)
-                XCTAssertEqual(state.progress[id]?.platforms["web"]?.needsReview, false)
+                XCTAssertEqual(state.progress[id]?.platforms["web"]?.needsReview, true, "设计更新与开发状态独立，未开始的平台也需要复核")
                 XCTAssertEqual(state.changes.count, 1)
                 let eventID = state.changes.first?.id
                 try state.apply(snapshot: revision)

@@ -5,7 +5,7 @@ import Foundation
 import FigmaWorkbenchCore
 import UserNotifications
 
-private actor WatchRepository {
+actor WatchRepository {
     private let store: WatchStateStore
     private var state: WatchState?
     init(directory: URL) { store = WatchStateStore(directory: directory) }
@@ -16,15 +16,29 @@ private actor WatchRepository {
     func update(_ mutation: @Sendable (inout WatchState) throws -> Void) throws -> WatchState {
         var next = try read(); try mutation(&next); try store.save(next); state = next; return next
     }
+    func setHidden(_ sections: [WatchHiddenSection], projectID: String, hidden: Bool) throws -> (WatchState, WatchHiddenBatchUndo?) {
+        var next = try read()
+        let undo = try next.setHidden(sections, projectID: projectID, hidden: hidden)
+        if undo != nil { try store.save(next); state = next }
+        return (next, undo)
+    }
+    func undoHidden(_ undo: WatchHiddenBatchUndo) throws -> WatchState {
+        var next = try read(); try next.undoHiddenBatch(undo)
+        try store.save(next); state = next; return next
+    }
 }
 
 @MainActor
 final class WatchController: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     @Published private(set) var state = WatchState()
     @Published var managerPresented = false
+    var managerInitialTab = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var permissionMessage: String?
     @Published private(set) var saving = false
+    @Published private(set) var hiddenBatchMessage: String?
+    @Published private(set) var hiddenBatchUndoProjectID: String?
+    private var lastHiddenBatch: WatchHiddenBatchUndo?
     private let repository: WatchRepository
     private var cancellables: Set<AnyCancellable> = []
     private var work: Task<Void, Never>?
@@ -71,6 +85,7 @@ final class WatchController: NSObject, ObservableObject, UNUserNotificationCente
             await previous?.value
             guard let self else { return }
             do { try await action(); self.errorMessage = nil }
+            catch let error as WatchHiddenBatchError { self.errorMessage = error.localizedDescription }
             catch { self.errorMessage = L10n.tr("订阅与通知记录未能保存，原记录已保留。", "Could not save subscriptions and notifications. Existing records were preserved.") }
         }
     }
@@ -132,9 +147,53 @@ final class WatchController: NSObject, ObservableObject, UNUserNotificationCente
     func unsubscribe(_ id: String) { mutate { $0.unsubscribe(id) } }
     func move(_ id: String, offset: Int) { mutate { $0.moveSubscription(id, offset: offset) } }
     func hide(_ module: ModuleRecord, projectID: String) {
-        mutate { $0.hide(WatchHiddenSection(projectID: projectID, fileKey: module.fileKey, nodeID: module.nodeID, title: module.name)) }
+        let section = WatchHiddenSection(projectID: projectID, fileKey: module.fileKey, nodeID: module.nodeID, title: module.name)
+        mutateVisibility(id: section.id) { $0.hide(section) }
     }
-    func restore(_ id: String) { mutate { $0.restoreHidden(id) } }
+    func restore(_ id: String) { mutateVisibility(id: id) { $0.restoreHidden(id) } }
+    private func mutateVisibility(id: String, _ mutation: @escaping @Sendable (inout WatchState) throws -> Void) {
+        enqueue { [weak self] in
+            guard let self else { return }
+            self.saving = true; defer { self.saving = false }
+            self.state = try await self.repository.update(mutation)
+            // A later explicit action owns this visibility, including restore→hide
+            // cycles that return to the same value. Never undo across that action.
+            if self.lastHiddenBatch?.changedIDs.contains(id) == true { self.clearHiddenBatchUndo() }
+        }
+    }
+    func setHidden(modules: [ModuleRecord], projectID: String, hidden: Bool) {
+        let now = Date()
+        let sections = modules.map { WatchHiddenSection(projectID: projectID, fileKey: $0.fileKey, nodeID: $0.nodeID, title: $0.name, hiddenAt: now) }
+        enqueue { [weak self] in
+            guard let self else { return }
+            self.saving = true; defer { self.saving = false }
+            let (next, undo) = try await self.repository.setHidden(sections, projectID: projectID, hidden: hidden)
+            self.state = next
+            guard let undo else {
+                self.hiddenBatchMessage = L10n.tr("所选分区已是此显示状态。", "The selected sections already use this visibility.")
+                return
+            }
+            self.lastHiddenBatch = undo; self.hiddenBatchUndoProjectID = projectID
+            self.hiddenBatchMessage = hidden
+                ? L10n.tr("已隐藏 \(undo.count) 个分区，可撤销。", "Hidden \(undo.count) sections. Undo is available.")
+                : L10n.tr("已恢复显示 \(undo.count) 个分区，可撤销。", "Restored \(undo.count) sections. Undo is available.")
+        }
+    }
+    func canUndoHiddenBatch(projectID: String) -> Bool {
+        lastHiddenBatch?.projectID == projectID && !saving
+    }
+    func undoHiddenBatch(projectID: String) {
+        enqueue { [weak self] in
+            guard let self, let undo = self.lastHiddenBatch, undo.projectID == projectID else { return }
+            self.saving = true; defer { self.saving = false }
+            self.state = try await self.repository.undoHidden(undo)
+            self.clearHiddenBatchUndo()
+            self.hiddenBatchMessage = L10n.tr("已撤销本次隐藏状态调整。", "Undid this visibility change.")
+        }
+    }
+    private func clearHiddenBatchUndo() {
+        lastHiddenBatch = nil; hiddenBatchUndoProjectID = nil; hiddenBatchMessage = nil
+    }
     func markRead(_ id: String) { mutate { $0.markRead(id) } }
     func markAllRead() { mutate { $0.markAllRead() } }
     func updatePreferences(_ preferences: WatchNotificationPreferences) { mutate { $0.preferences = preferences.normalized() } }

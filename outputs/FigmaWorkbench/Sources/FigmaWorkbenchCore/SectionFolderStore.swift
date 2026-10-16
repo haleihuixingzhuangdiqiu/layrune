@@ -1,6 +1,7 @@
 import Foundation
 
-/// Local organization only. Figma nodes, development status and document links are independent.
+/// Local organization only. Folder status is independent from its member sections,
+/// Figma nodes, requirement progress, and document links.
 public struct SectionFolder: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -8,11 +9,32 @@ public struct SectionFolder: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var updatedAt: Date
     public var removedAt: Date?
+    public var status: WorkStatus
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, sectionIDs: [String] = [],
-                createdAt: Date = Date(), updatedAt: Date? = nil, removedAt: Date? = nil) {
+                createdAt: Date = Date(), updatedAt: Date? = nil, removedAt: Date? = nil,
+                status: WorkStatus = .notStarted) {
         self.id = id; self.title = title; self.sectionIDs = sectionIDs
         self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt; self.removedAt = removedAt
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, sectionIDs, createdAt, updatedAt, removedAt, status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        sectionIDs = try values.decode([String].self, forKey: .sectionIDs)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        updatedAt = try values.decode(Date.self, forKey: .updatedAt)
+        removedAt = try values.decodeIfPresent(Date.self, forKey: .removedAt)
+        // Only an absent field is legacy. Present null, unknown enum values, or
+        // wrong types are damaged data and must not be silently overwritten.
+        if values.contains(.status) { status = try values.decode(WorkStatus.self, forKey: .status) }
+        else { status = .notStarted }
     }
 }
 
@@ -82,6 +104,25 @@ public final class SectionFolderStore {
             try ensureUniqueTitle(title, in: items, excluding: id)
             if items[position].title != title {
                 items[position].title = title; items[position].updatedAt = max(currentDate(), items[position].updatedAt)
+                try save(items)
+            }
+            return items[position]
+        }
+    }
+
+    /// Changes only this folder's independent progress. Member section and
+    /// requirement statuses are intentionally outside this index transaction.
+    @discardableResult
+    public func setStatus(id: String, status: WorkStatus) throws -> SectionFolder {
+        try synchronized {
+            try prepare(create: false)
+            var items = try readItems()
+            guard let position = items.firstIndex(where: { $0.id == id && $0.removedAt == nil }) else {
+                throw SectionFolderStoreError.missingFolder
+            }
+            if items[position].status != status {
+                items[position].status = status
+                items[position].updatedAt = max(currentDate(), items[position].updatedAt)
                 try save(items)
             }
             return items[position]

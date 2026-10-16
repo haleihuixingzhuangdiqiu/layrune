@@ -64,7 +64,6 @@ public struct WorkspaceState: Codable, Sendable {
 
         let freshModules = snapshot.records()
         let freshByID = Dictionary(uniqueKeysWithValues: freshModules.map { ($0.nodeID, $0) })
-        var previousComparableHashes: [String: String] = [:]
         var changedNodeIDs: Set<String> = []
         if let previous = lastCompleteSnapshots[key], previous.fingerprintFormat == snapshot.fingerprintFormat {
             let oldModules = previous.records()
@@ -75,12 +74,10 @@ public struct WorkspaceState: Codable, Sendable {
             let previousCoverageOnFresh = try FocusMembership(scope: previous.focusScope, nodesByID: freshNodes)
             let freshCoverageOnOld = try FocusMembership(scope: snapshot.focusScope, nodesByID: oldNodes)
             var detected: [DesignChange] = []
-            previousComparableHashes = [:]
             for module in freshModules {
                 guard let freshNode = freshNodes[module.nodeID], previousCoverageOnFresh.contains(freshNode) else { continue }
                 if let oldNode = oldNodes[module.nodeID], !freshCoverageOnOld.contains(oldNode) { continue }
                 if let old = oldByID[module.nodeID] {
-                    previousComparableHashes[module.nodeID] = old.contentHash
                     let relocated = oldNodes[module.nodeID]?.parentID != freshNodes[module.nodeID]?.parentID || old.pageID != module.pageID
                     guard old.contentHash != module.contentHash || relocated else { continue }
                     var reasons: [String] = []
@@ -125,8 +122,6 @@ public struct WorkspaceState: Codable, Sendable {
                 detected[index].id = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
             }
             let knownIDs = Set(changes.map(\.id))
-            let replayed = Set(detected.filter { knownIDs.contains($0.id) }.map(\.nodeID))
-            for id in replayed { previousComparableHashes.removeValue(forKey: id) }
             detected.removeAll { knownIDs.contains($0.id) }
             changes.append(contentsOf: detected)
             changedNodeIDs = Set(detected.map(\.nodeID))
@@ -137,24 +132,17 @@ public struct WorkspaceState: Codable, Sendable {
         lastCompleteSnapshots[key] = snapshot
         incompleteSnapshots.removeValue(forKey: key)
 
-        for id in Array(progress.keys) where id.hasPrefix(key + ":") {
-            guard var item = progress[id] else { continue }
-            let nodeID = String(id.dropFirst(key.count + 1))
-            for platform in DevPlatform.allCases {
-                guard var status = item.platforms[platform.rawValue] else { continue }
-                guard status.status != .notStarted else { continue }
-                // Compare consecutive complete observations, not the old completion proof.
-                // This also covers legacy in-progress/blocked records with no stored hash.
-                // First complete imports have neither a comparable hash nor a change event.
-                let contentChanged: Bool
-                if let previousHash = previousComparableHashes[nodeID], let current = freshByID[nodeID] {
-                    contentChanged = previousHash != current.contentHash
-                } else { contentChanged = false }
-                // Relocation and deletion can leave the content hash unchanged or unavailable.
-                // Consuming only this import's events makes acknowledgment durable: replaying
-                // the same snapshot cannot resurrect a cleared review flag.
-                status.needsReview = status.needsReview || contentChanged || changedNodeIDs.contains(nodeID)
-                item.platforms[platform.rawValue] = status
+        // Design review is independent of development progress. Only new, comparable
+        // events trigger it, including additions, relocation and confirmed removal.
+        // A first import, failed partial read or acknowledged event replay cannot.
+        for nodeID in changedNodeIDs {
+            let id = key + ":" + nodeID
+            var item = progress[id] ?? ModuleProgress()
+            if item.platforms[DevPlatform.general.rawValue] == nil {
+                item.platforms[DevPlatform.general.rawValue] = PlatformProgress()
+            }
+            for platform in Array(item.platforms.keys) {
+                item.platforms[platform]?.needsReview = true
             }
             progress[id] = item
         }

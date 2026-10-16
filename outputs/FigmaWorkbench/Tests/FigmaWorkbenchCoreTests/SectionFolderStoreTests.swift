@@ -26,6 +26,118 @@ final class SectionFolderStoreTests: XCTestCase {
         XCTAssertNil(try store.list().first?.removedAt)
     }
 
+    func testLegacyMissingStatusDefaultsWithoutRewritingIndexOrDates() throws {
+        let folder = try store.create(title: "Legacy", sectionIDs: ["a", "unloaded-a"])
+        var rows = try readRows()
+        rows[0].removeValue(forKey: "status")
+        try writeRows(rows)
+        let bytes = try Data(contentsOf: index)
+        let loaded = try XCTUnwrap(store.list().first)
+        XCTAssertEqual(loaded.status, .notStarted)
+        XCTAssertEqual(loaded, folder)
+        XCTAssertEqual(try Data(contentsOf: index), bytes, "Reading legacy folders is not a migration write")
+        XCTAssertEqual(try store.setStatus(id: folder.id, status: .notStarted), folder)
+        XCTAssertEqual(try Data(contentsOf: index), bytes, "Setting the existing default must not rewrite legacy data")
+    }
+
+    func testIndependentFolderStatusPersistsEveryKnownValueIncludingPlanned() throws {
+        let folder = try store.create(title: "Independent", sectionIDs: ["a", "b"])
+        XCTAssertEqual(folder.status, .notStarted)
+        XCTAssertTrue(WorkStatus.allCases.contains(.planned))
+        for status in WorkStatus.allCases {
+            let changed = try store.setStatus(id: folder.id, status: status)
+            XCTAssertEqual(changed.status, status)
+            XCTAssertEqual(changed.id, folder.id)
+            XCTAssertEqual(changed.title, folder.title)
+            XCTAssertEqual(changed.sectionIDs, folder.sectionIDs)
+            XCTAssertEqual(changed.createdAt, folder.createdAt)
+            XCTAssertNil(changed.removedAt)
+            XCTAssertGreaterThanOrEqual(changed.updatedAt, folder.updatedAt)
+            XCTAssertEqual(try SectionFolderStore(directory: root).list(), [changed])
+            XCTAssertEqual(try readRows()[0]["status"] as? String, status.rawValue)
+        }
+    }
+
+    func testFolderStatusDoesNotCascadeToMembersRequirementsPRDsOrOtherFolders() throws {
+        var state = WorkspaceState()
+        state.progress["a"] = ModuleProgress(platforms: [DevPlatform.general.rawValue: .init(status: .done)])
+        state.progress["b"] = ModuleProgress(platforms: [DevPlatform.general.rawValue: .init(status: .inProgress)])
+        try WorkspaceStore(directory: root).save(state)
+        let prd = try PRDStore(directory: root).addLink(URL(string: "https://example.test/doc")!, title: "PRD", sectionID: "a")
+        let requirements = RequirementStore(directory: root)
+        let task = try requirements.create(title: "Feature", sourcePRDIDs: [prd.id], sectionIDs: ["a", "b"])
+        _ = try requirements.setStatus(id: task.id, status: .done)
+        let target = try store.create(title: "Target", sectionIDs: ["a", "b"])
+        let other = try store.create(title: "Other", sectionIDs: ["unloaded"])
+        let protected = [root.appendingPathComponent("workspace.json"), root.appendingPathComponent("requirements/items.json"), root.appendingPathComponent("requirements/tasks.json")]
+        let original = try protected.map { try Data(contentsOf: $0) }
+        _ = try store.setStatus(id: target.id, status: .planned)
+        XCTAssertEqual(try protected.map { try Data(contentsOf: $0) }, original)
+        XCTAssertEqual(try WorkspaceStore(directory: root).load().progress, state.progress)
+        XCTAssertEqual(try store.list().first { $0.id == other.id }, other)
+        XCTAssertEqual(try store.list().first { $0.id == target.id }?.sectionIDs, ["a", "b"])
+    }
+
+    func testUnchangedFolderStatusDoesNotWriteAndTimestampsNeverMoveBackward() throws {
+        let folder = try store.create(title: "Stable")
+        var rows = try readRows()
+        rows[0]["updatedAt"] = "2099-01-01T00:00:00Z"
+        try writeRows(rows)
+        let future = try XCTUnwrap(store.list().first)
+        let changed = try store.setStatus(id: folder.id, status: .planned)
+        XCTAssertEqual(changed.updatedAt, future.updatedAt)
+        XCTAssertEqual(changed.createdAt, future.createdAt)
+        let bytes = try Data(contentsOf: index)
+        let sentinel = Date(timeIntervalSince1970: 1_000_000_000)
+        try fm.setAttributes([.modificationDate: sentinel], ofItemAtPath: index.path)
+        XCTAssertEqual(try store.setStatus(id: folder.id, status: .planned), changed)
+        XCTAssertEqual(try Data(contentsOf: index), bytes)
+        XCTAssertEqual(try fm.attributesOfItem(atPath: index.path)[.modificationDate] as? Date, sentinel)
+    }
+
+    func testMissingAndRemovedFolderStatusChangesPreserveIndex() throws {
+        let folder = try store.create(title: "Removed", sectionIDs: ["a"])
+        _ = try store.setStatus(id: folder.id, status: .done)
+        try store.remove(id: folder.id)
+        let bytes = try Data(contentsOf: index)
+        for id in [folder.id, UUID().uuidString.lowercased()] {
+            XCTAssertThrowsError(try store.setStatus(id: id, status: .planned)) {
+                XCTAssertEqual($0 as? SectionFolderStoreError, .missingFolder)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: index), bytes)
+        XCTAssertEqual(try store.list(includeRemoved: true).first?.status, .done)
+    }
+
+    func testUnknownNullAndWrongTypeFolderStatusesRejectReadsAndWrites() throws {
+        let folder = try store.create(title: "Protected", sectionIDs: ["a"])
+        let clean = try readRows()
+        let invalidStatuses: [Any] = ["unknown-status", NSNull(), 7, true]
+        for invalidStatus in invalidStatuses {
+            var bad = clean; bad[0]["status"] = invalidStatus
+            try assertDamagedPreserved(bad)
+            let bytes = try Data(contentsOf: index)
+            XCTAssertThrowsError(try store.setStatus(id: folder.id, status: .done)) {
+                XCTAssertEqual($0 as? SectionFolderStoreError, .damagedIndex)
+            }
+            XCTAssertEqual(try Data(contentsOf: index), bytes)
+        }
+    }
+
+    func testStatusUpdateReadsLatestMembershipAndMembershipEditsKeepStatus() throws {
+        let folder = try store.create(title: "Target", sectionIDs: ["a"])
+        let other = SectionFolderStore(directory: root)
+        _ = try other.assign(sectionIDs: ["late-member"], to: folder.id)
+        let changed = try store.setStatus(id: folder.id, status: .planned)
+        XCTAssertEqual(changed.sectionIDs, ["a", "late-member"])
+        _ = try other.rename(id: folder.id, title: "Renamed")
+        _ = try other.setMembers(id: folder.id, sectionIDs: ["a", "b"])
+        let loaded = try XCTUnwrap(store.list().first)
+        XCTAssertEqual(loaded.status, .planned)
+        XCTAssertEqual(loaded.title, "Renamed")
+        XCTAssertEqual(loaded.sectionIDs, ["a", "b"])
+    }
+
     func testAssignMovesAtomicallyAndPreservesInputAndExistingOrder() throws {
         let first = try store.create(title: "First", sectionIDs: ["a", "unloaded-a", "b"])
         let second = try store.create(title: "Second", sectionIDs: ["c", "d"])

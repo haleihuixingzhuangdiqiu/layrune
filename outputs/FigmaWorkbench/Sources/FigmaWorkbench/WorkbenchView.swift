@@ -31,6 +31,7 @@ struct WorkbenchView: View {
                     }
                     if destination == .designs {
                         contentHeader
+                        visibilityFeedback
                         designUpdateBanner
                         if !model.pendingSyncCheckpoints.isEmpty {
                             HStack {
@@ -42,7 +43,7 @@ struct WorkbenchView: View {
                         Divider()
                         if model.showChanges { changesContent }
                         else if model.filter == .unclassified { looseSourceContent }
-                        else if model.modules.isEmpty { emptyContent }
+                        else if model.modules.isEmpty && model.visibleFolders.isEmpty { emptyContent }
                         else { SectionBoardView(presentation: presentation, onOpen: openSection) }
                     } else {
                         managementHeader
@@ -97,9 +98,16 @@ struct WorkbenchView: View {
                     } label: { Image(systemName: "ellipsis.circle") }
                         .help(L10n.tr("同步设置、快照、备份和授权", "Sync options, snapshots, backups and access")).accessibilityLabel(L10n.tr("更多操作", "More actions"))
                     if destination == .designs {
-                        TextField(L10n.tr("搜索分区、页面或节点", "Search sections, pages or nodes"), text: $model.query)
-                            .textFieldStyle(.roundedBorder).frame(minWidth: 150, idealWidth: 230, maxWidth: 280)
-                            .accessibilityLabel(L10n.tr("搜索分区、页面或节点", "Search sections, pages or nodes"))
+                        HStack(spacing: 4) {
+                            TextField(model.selectedFolder != nil ? L10n.tr("搜索当前文件夹", "Search this folder") : L10n.tr("搜索文件夹、分区或说明", "Search folders, sections or summaries"), text: $model.query)
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel(model.selectedFolder != nil ? L10n.tr("搜索当前文件夹", "Search this folder") : L10n.tr("搜索文件夹、分区或说明", "Search folders, sections or summaries"))
+                            if !model.query.isEmpty {
+                                Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                    .buttonStyle(.plain).help(L10n.tr("清除搜索", "Clear search"))
+                                    .accessibilityLabel(L10n.tr("清除搜索", "Clear search"))
+                            }
+                        }.frame(minWidth: 150, idealWidth: 230, maxWidth: 280)
                     }
                 }
             }
@@ -111,6 +119,7 @@ struct WorkbenchView: View {
         .environment(\.locale, L10n.locale)
         .onReceive(watch.$state) { state in model.excludedModuleIDs = Set(state.hiddenSections.filter { $0.projectID == model.selectedProjectID }.map { $0.fileKey + ":" + $0.nodeID }) }
         .sheet(item: $model.folderSheet) { request in SectionFolderSheet(request: request) }
+        .sheet(item: $model.sectionInfoEditor) { request in SectionInfoEditor(request: request) }
         .sheet(item: $openedSection) { module in SectionDetailSheet(module: module, projectID: model.selectedProjectID) }
         .sheet(item: $openedLooseGroup) { group in LooseSourceSheet(group: group) }
         .sheet(item: $openedChange) { change in ChangeRecordSheet(change: change, onOpen: openSection) }
@@ -175,6 +184,7 @@ struct WorkbenchView: View {
                         .help(L10n.tr("查看更新、管理订阅与通知，或恢复已隐藏的分区", "View updates, manage subscriptions and notifications, or restore hidden sections"))
                     filterButton(.all, L10n.tr("全部分区", "All sections"), "square.grid.2x2")
                     filterButton(.starred, L10n.tr("已关注", "Starred"), "star")
+                    filterButton(.hidden, L10n.tr("已隐藏", "Hidden"), "eye.slash")
                     filterButton(.needsReview, L10n.tr("待复核", "Needs review"), "arrow.triangle.branch")
                     filterButton(.unclassified, L10n.tr("待整理来源", "Unsorted sources"), "tray.full")
                     Button { destination = .designs; model.showDesignUpdates() } label: {
@@ -353,12 +363,13 @@ struct WorkbenchView: View {
             destination = .designs
             if filter == .needsReview { model.showReviewQueue() }
             else {
+                if filter == .hidden { clearSourceFilters() }
                 model.filter = filter; model.selectedSectionParentID = nil
                 model.showChanges = false; model.selectFile(nil)
             }
         } label: {
             sidebarRow(title, icon: icon, selected: destination == .designs && !model.showChanges && model.filter == filter && model.selectedFileKey == nil && !model.hasFolderScope,
-                badge: filter == .needsReview ? model.reviewPendingCount : nil)
+                badge: filter == .needsReview ? model.reviewPendingCount : filter == .hidden ? model.excludedModuleIDs.count : nil)
         }.buttonStyle(.plain)
     }
 
@@ -379,6 +390,25 @@ struct WorkbenchView: View {
         .background(selected ? FigmanStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var visibilityFeedback: some View {
+        if watch.hiddenBatchUndoProjectID == model.selectedProjectID, let message = watch.hiddenBatchMessage {
+            HStack(spacing: 12) {
+                Label(message, systemImage: "eye.slash").lineLimit(2)
+                Spacer(minLength: 4)
+                Button(L10n.tr("撤销", "Undo")) { watch.undoHiddenBatch(projectID: model.selectedProjectID) }
+                    .disabled(!watch.canUndoHiddenBatch(projectID: model.selectedProjectID) || model.isBusy)
+                if model.filter != .hidden {
+                    Button(L10n.tr("查看已隐藏", "View hidden")) { model.selectFolder(nil); model.filter = .hidden }
+                }
+            }.font(.system(size: 13)).padding(.horizontal, 24).padding(.vertical, 10)
+                .background(FigmanStyle.accent.opacity(0.07))
+        }
+        if let error = watch.errorMessage {
+            Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.bottom, 8)
+        }
     }
 
     @ViewBuilder private var designUpdateBanner: some View {
@@ -449,12 +479,13 @@ struct WorkbenchView: View {
     private var scopeTitle: String {
         if model.showChanges { return L10n.tr("近期变更", "Recent changes") }
         if model.filter == .unclassified { return L10n.tr("待整理来源", "Unsorted sources") }
-        if let parentSection { return parentSection.name }
+        if let parentSection { return model.displayTitle(for: parentSection) }
         if let folder = model.selectedFolder { return folder.title }
         if model.showsUnfiledSections { return L10n.tr("未归档分区", "Unfiled sections") }
         if let page = model.sources.flatMap(\.pages).first(where: { $0.id == model.selectedPageID }) { return page.name }
         if let source = model.sources.first(where: { $0.fileKey == model.selectedFileKey }) { return source.name }
         switch model.filter {
+        case .hidden: return L10n.tr("已隐藏的分区", "Hidden sections")
         case .starred: return L10n.tr("已关注的分区", "Starred sections")
         case .needsReview: return L10n.tr("待复核的分区", "Sections needing review")
         default: return L10n.tr("全部分区", "All sections")
@@ -463,6 +494,11 @@ struct WorkbenchView: View {
 
     private var contentHeader: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if model.hasFolderScope && parentSection == nil {
+                Button { model.selectFolder(nil, preservingFilters: true) } label: {
+                    Label(L10n.tr("全部分区", "All sections"), systemImage: "chevron.left")
+                }.buttonStyle(.plain).foregroundStyle(FigmanStyle.accent)
+            }
             if parentSection != nil {
                 HStack(spacing: 9) {
                     Button { model.leaveSection() } label: { Label(L10n.tr("返回上一级", "Back to parent"), systemImage: "chevron.left") }
@@ -480,15 +516,30 @@ struct WorkbenchView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if let folder = model.selectedFolder, !model.showChanges {
-                    Menu { SectionFolderActions(folder: folder) } label: {
-                        Label(L10n.tr("管理文件夹", "Manage folder"), systemImage: "folder.badge.gearshape")
-                    }.disabled(model.isBusy).fixedSize()
-                }
                 if !model.showChanges && model.filter != .unclassified {
                     Picker(L10n.tr("展示方式", "View"), selection: $presentation) {
                         ForEach(SectionPresentation.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                     }.pickerStyle(.segmented).frame(width: 244).id("workbench.presentation.\(L10n.language.rawValue)")
+                }
+            }
+            if parentSection != nil || model.selectedFolder != nil {
+                HStack(spacing: 14) {
+                if let parentSection {
+                    Button(L10n.tr("查看整体预览", "Preview whole section")) { openSection(parentSection) }.disabled(model.isBusy).fixedSize()
+                }
+                if let folder = model.selectedFolder, !model.showChanges {
+                    SectionFolderStatusMenu(folder: folder)
+                    if model.folderReviewCount(folder) > 0 {
+                        Button(L10n.tr("待复核 \(model.folderReviewCount(folder))", "Review \(model.folderReviewCount(folder))")) { model.showFolderReview(folder) }
+                            .foregroundStyle(.orange).disabled(model.isBusy).fixedSize()
+                    }
+                    Button(L10n.tr("编辑成员", "Edit members")) { model.folderSheet = .init(kind: .members, projectID: model.selectedProjectID, folder: folder) }
+                        .disabled(model.isBusy).fixedSize()
+                    Menu { SectionFolderActions(folder: folder) } label: {
+                        Label(L10n.tr("管理文件夹", "Manage folder"), systemImage: "folder.badge.gearshape")
+                    }.disabled(model.isBusy).fixedSize()
+                }
+                    Spacer(minLength: 0)
                 }
             }
             if let folder = model.selectedFolder {
@@ -499,9 +550,16 @@ struct WorkbenchView: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
+            if model.isFolderOverview && !model.sectionFolders.isEmpty {
+                Text(model.statusFilter != nil ? L10n.tr("按文件夹整体状态筛选；进入后可按成员状态继续筛选。", "Filters folder status here; filter individual members after opening.") : model.hasSectionCriteria ? L10n.tr("文件夹显示匹配数量，打开后查看结果。", "Folders show matching counts. Open a folder to view results.") : L10n.tr("已归档的分区收在文件夹内，打开文件夹查看。", "Filed sections stay inside their folders. Open a folder to browse."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            } else if model.filter == .hidden {
+                Text(L10n.tr("隐藏只影响本机列表；选中后可批量恢复，设计与进度保留。", "Hidden sections stay on this Mac. Select to restore; designs and progress are preserved."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             if !model.showChanges && model.filter != .unclassified {
                 HStack(spacing: 15) {
-                    Text(model.isBusy && model.sources.isEmpty ? L10n.tr("正在加载…", "Loading…") : L10n.tr("\(model.modules.count) 个分区", "\(model.modules.count) sections")).font(.system(size: 14, weight: .medium))
+                    Text(model.isBusy && model.sources.isEmpty ? L10n.tr("正在加载…", "Loading…") : model.isFolderOverview && !model.visibleFolders.isEmpty ? L10n.tr("\(model.visibleFolders.count) 个文件夹 · \(model.modules.count) 个未归档分区", "\(model.visibleFolders.count) folders · \(model.modules.count) unfiled sections") : L10n.tr("\(model.modules.count) 个分区", "\(model.modules.count) sections")).font(.system(size: 14, weight: .medium))
                     if hasSourceFilters {
                         Label(L10n.tr("已筛选", "Filtered"), systemImage: "line.3.horizontal.decrease.circle")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -636,6 +694,14 @@ struct WorkbenchView: View {
                 Text(L10n.tr("正在准备工作台", "Preparing workspace")).font(.title2.weight(.semibold))
                 Text(model.activityText).font(.system(size: 14)).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+            } else if model.filter == .hidden && !hasSourceFilters {
+                Image(systemName: "eye").font(.system(size: 40)).foregroundStyle(.secondary)
+                Text(model.excludedModuleIDs.isEmpty ? L10n.tr("没有已隐藏的分区", "No hidden sections") : L10n.tr("隐藏记录不在当前加载范围", "Hidden records are outside the loaded scope")).font(.title2.weight(.semibold))
+                Text(model.excludedModuleIDs.isEmpty ? L10n.tr("恢复的分区已回到原文件夹或全部分区。", "Restored sections return to their folder or All sections.") : L10n.tr("还有 \(model.excludedModuleIDs.count) 条隐藏记录，可直接管理，无需加载设计。", "\(model.excludedModuleIDs.count) hidden records remain. Manage them without loading designs.")).foregroundStyle(.secondary)
+                if !model.excludedModuleIDs.isEmpty {
+                    Button(L10n.tr("管理隐藏记录", "Manage hidden records")) { watch.managerInitialTab = 2; watch.managerPresented = true }
+                }
+                Button(L10n.tr("返回全部分区", "Back to All sections")) { model.selectFolder(nil) }
             } else if model.hasFolderScope && !hasSourceFilters {
                 Image(systemName: "folder").font(.system(size: 44)).foregroundStyle(FigmanStyle.accent)
                 Text(model.selectedFolder == nil ? L10n.tr("当前没有未归档分区", "No unfiled sections") : L10n.tr("文件夹里暂无可显示的分区", "No loaded sections in this folder")).font(.title2.weight(.semibold))

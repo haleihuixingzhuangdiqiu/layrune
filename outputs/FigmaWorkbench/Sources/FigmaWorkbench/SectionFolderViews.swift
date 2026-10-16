@@ -2,7 +2,7 @@ import SwiftUI
 import FigmaWorkbenchCore
 
 struct SectionFolderSheetRequest: Identifiable {
-    enum Kind { case create, rename, members, associations }
+    enum Kind { case create, rename, members, associations, move }
     let id = UUID()
     let kind: Kind
     let projectID: String
@@ -25,6 +25,8 @@ struct SectionFolderSheet: View {
                 }
             case .associations:
                 FolderAssociationSheet(request: request)
+            case .move:
+                FolderMoveSheet(request: request)
             }
         }
     }
@@ -67,18 +69,104 @@ struct MoveSectionsToFolderMenu: View {
     @EnvironmentObject var model: AppModel
     let ids: [String]
     var body: some View {
+        Button {
+            model.folderSheet = .init(kind: .move, projectID: model.selectedProjectID, sectionIDs: ids)
+        } label: { Label(L10n.tr("移入文件夹…", "Move to folder…"), systemImage: "folder.badge.plus") }
+            .disabled(ids.isEmpty || model.isBusy).fixedSize()
+    }
+}
+
+private struct FolderMoveSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let request: SectionFolderSheetRequest
+    @State private var query = ""
+    @State private var selectedID: String?
+    @State private var newName = ""
+    @State private var error: String?
+    private var folders: [SectionFolder] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.sectionFolders.filter { term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) }
+    }
+    private var canMoveOut: Bool { model.sectionFolders.contains { !Set($0.sectionIDs).isDisjoint(with: request.sectionIDs) } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L10n.tr("移动 \(request.sectionIDs.count) 个分区", "Move \(request.sectionIDs.count) sections")).font(.title2.bold())
+            Text(L10n.tr("移入后从总览收起，打开文件夹查看。进度与关联保留。", "Filed sections stay inside the folder. Progress and links are preserved."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField(L10n.tr("搜索文件夹", "Search folders"), text: $query).textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(folders) { folder in
+                        Button { selectedID = folder.id; newName = "" } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selectedID == folder.id ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedID == folder.id ? FigmanStyle.accent : .secondary)
+                                Image(systemName: "folder")
+                                Text(folder.title).lineLimit(2)
+                                Spacer()
+                                Text(L10n.tr("\(folder.sectionIDs.count) 项", "\(folder.sectionIDs.count) items")).foregroundStyle(.secondary)
+                            }.padding(12).contentShape(Rectangle())
+                                .background(selectedID == folder.id ? FigmanStyle.selection : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                        }.buttonStyle(.plain).accessibilityLabel(L10n.tr("选择文件夹 \(folder.title)", "Choose folder \(folder.title)"))
+                            .accessibilityValue(selectedID == folder.id ? L10n.tr("已选择", "Selected") : "")
+                    }
+                    if folders.isEmpty {
+                        Text(model.sectionFolders.isEmpty ? L10n.tr("还没有文件夹，可在下方新建。", "No folders yet. Create one below.") : L10n.tr("没有匹配的文件夹", "No matching folders"))
+                            .foregroundStyle(.secondary).padding(18)
+                    }
+                }
+            }.frame(height: 220)
+            if newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let selectedID, let folder = model.sectionFolders.first(where: { $0.id == selectedID }) {
+                Text(L10n.tr("移入：\(folder.title)", "Destination: \(folder.title)")).font(.callout.weight(.medium)).lineLimit(2)
+            }
+            Divider()
+            HStack {
+                TextField(L10n.tr("新文件夹名称", "New folder name"), text: $newName).textFieldStyle(.roundedBorder)
+                Button(L10n.tr("新建并移入", "Create & move")) {
+                    createFolder()
+                }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
+            }
+            if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button(L10n.tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("移出文件夹", "Move out")) { move(nil) }.disabled(!canMoveOut || model.isBusy)
+                Spacer()
+                Button(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.tr("移入所选文件夹", "Move to selected folder") : L10n.tr("新建并移入", "Create & move")) {
+                    if newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { move(selectedID) } else { createFolder() }
+                }
+                    .buttonStyle(FigmanPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                    .disabled((selectedID == nil && newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || model.isBusy)
+            }
+        }.padding(24).frame(width: 540)
+    }
+    private func createFolder() {
+        do {
+            try model.saveFolderName(id: nil, title: newName, members: request.sectionIDs, projectID: request.projectID)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+    private func move(_ id: String?) {
+        guard request.projectID == model.selectedProjectID else { return }
+        if model.moveToFolder(ids: request.sectionIDs, folderID: id) { dismiss() }
+        else { error = model.errorMessage ?? L10n.tr("移动未完成，请重试。", "Move failed. Try again.") }
+    }
+}
+
+struct SectionFolderStatusMenu: View {
+    @EnvironmentObject var model: AppModel
+    let folder: SectionFolder
+    var body: some View {
         Menu {
-            Button(L10n.tr("新建文件夹并移入…", "New folder with selection…")) {
-                model.folderSheet = .init(kind: .create, projectID: model.selectedProjectID, sectionIDs: ids)
+            ForEach(sectionStatuses) { status in
+                Button { model.setFolderStatus(status, folderID: folder.id) } label: {
+                    Label(status.title, systemImage: folder.status == status ? "checkmark" : sectionStatusIcon(status))
+                }
             }
-            Divider()
-            ForEach(model.sectionFolders) { folder in
-                Button(folder.title) { model.moveToFolder(ids: ids, folderID: folder.id) }
-            }
-            Divider()
-            Button(L10n.tr("移出文件夹", "Remove from folder")) { model.moveToFolder(ids: ids, folderID: nil) }
-        } label: { Label(L10n.tr("移入文件夹", "Move to folder"), systemImage: "folder.badge.plus") }
-            .disabled(ids.isEmpty || model.isBusy)
+        } label: { SectionStatusBadge(status: folder.status, filled: false) }
+            .fixedSize().disabled(model.isBusy)
+            .accessibilityLabel(L10n.tr("文件夹状态：\(folder.title)，\(folder.status.title)", "Folder status: \(folder.title), \(folder.status.title)"))
+            .help(L10n.tr("只修改文件夹整体状态，成员进度单独管理", "Changes the folder status only; member progress is managed separately"))
     }
 }
 

@@ -74,6 +74,20 @@ final class SectionDropTargetTests: XCTestCase {
         XCTAssertEqual(hit(CGPoint(x: 100, y: 400), frames: frames), .end)
     }
 
+    func testVisibleFolderCardAcceptsDropWithoutUsingFixedStripTarget() {
+        let frames: [SectionBoardDropTarget: CGRect] = [.folderCard("folder"): CGRect(x: 20, y: 80, width: 240, height: 90)]
+        XCTAssertEqual(hit(CGPoint(x: 100, y: 110), frames: frames), .folderCard("folder"))
+    }
+    func testScrolledFolderCardCannotStealFixedStripDrop() {
+        let frames: [SectionBoardDropTarget: CGRect] = [.folderCard("folder"): CGRect(x: 20, y: -20, width: 240, height: 90)]
+        XCTAssertNil(hit(CGPoint(x: 100, y: 25), frames: frames))
+        XCTAssertEqual(hit(CGPoint(x: 100, y: 60), frames: frames), .folderCard("folder"))
+    }
+    func testOffscreenFolderCardIsNotADropTarget() {
+        let frames: [SectionBoardDropTarget: CGRect] = [.folderCard("folder"): CGRect(x: 20, y: -120, width: 240, height: 90)]
+        XCTAssertNil(hit(CGPoint(x: 100, y: 80), frames: frames))
+    }
+
     private func hit(_ point: CGPoint, frames: [SectionBoardDropTarget: CGRect],
                      excluding: Set<String> = [], stripHeight: CGFloat = 54) -> SectionBoardDropTarget? {
         SectionDropTargetHitTesting.target(at: point, excluding: excluding, frames: frames,

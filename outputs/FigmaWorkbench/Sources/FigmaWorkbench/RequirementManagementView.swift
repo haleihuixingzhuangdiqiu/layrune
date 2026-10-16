@@ -65,6 +65,7 @@ struct RequirementManagementView: View {
     }
     private var visibleRecords: [RequirementRecord] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let statusOrder = Dictionary(uniqueKeysWithValues: WorkStatus.allCases.enumerated().map { ($0.element, $0.offset) })
         return scopedRecords.filter { record in
             if let statusFilter, record.status != statusFilter { return false }
             if let sourcePRDFilter, !record.sourcePRDIDs.contains(sourcePRDFilter) { return false }
@@ -91,8 +92,7 @@ struct RequirementManagementView: View {
                 let order = a.title.localizedStandardCompare(b.title)
                 if order != .orderedSame { return order == .orderedAscending }
             case .status:
-                let order: [WorkStatus: Int] = [.notStarted: 0, .inProgress: 1, .blocked: 2, .done: 3]
-                if order[a.status] != order[b.status] { return (order[a.status] ?? 0) < (order[b.status] ?? 0) }
+                if statusOrder[a.status] != statusOrder[b.status] { return (statusOrder[a.status] ?? 0) < (statusOrder[b.status] ?? 0) }
             }
             return a.id < b.id
         }
@@ -615,6 +615,7 @@ struct RequirementManagementView: View {
     private func statusSymbol(_ status: WorkStatus) -> String {
         switch status {
         case .notStarted: "circle"
+        case .planned: "calendar.badge.clock"
         case .inProgress: "circle.lefthalf.filled"
         case .done: "checkmark.circle.fill"
         case .blocked: "exclamationmark.circle"

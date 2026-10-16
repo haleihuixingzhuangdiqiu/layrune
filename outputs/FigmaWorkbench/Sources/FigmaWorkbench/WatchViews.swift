@@ -42,6 +42,7 @@ struct WatchManagementView: View {
             Text(L10n.tr("关闭主窗口后，菜单栏仍运行同步和通知；退出 Layrune 会停止。仅在应用运行且已加载范围同步成功后，才能判断具体设计变化。", "Closing the main window keeps menu-bar sync and notifications running. Quitting Layrune stops them. Specific design changes are checked only while the app runs and loaded scopes sync successfully."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(24).figmanSheetFrame(width: 790, preferredHeight: 720)
+            .onAppear { tab = watch.managerInitialTab; watch.managerInitialTab = 0 }
             .task(id: candidateRevision) { await loadCandidates() }
     }
     private var updates: some View {

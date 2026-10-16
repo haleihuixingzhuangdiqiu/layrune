@@ -6,11 +6,12 @@ import FigmaWorkbenchCore
 import UniformTypeIdentifiers
 
 enum ModuleFilter: String, CaseIterable, Identifiable {
-    case all, starred, needsReview, notStarted, inProgress, done, unclassified
+    case all, starred, needsReview, notStarted, inProgress, done, unclassified, hidden
     var id: String { rawValue }
     var title: String {
         switch self {
         case .all: return L10n.tr("全部模块", "All sections")
+        case .hidden: return L10n.tr("已隐藏", "Hidden")
         case .starred: return L10n.tr("已关注", "Starred")
         case .needsReview: return L10n.tr("待复核", "Needs review")
         case .notStarted: return L10n.tr("未开始", "Not started")
@@ -102,6 +103,7 @@ private enum LocalImportPayload: Sendable {
 final class AppModel: ObservableObject {
     let aiOrganization = AIOrganizationController()
     @Published var organizationSession: AIOrganizationSession?
+    @Published var sectionInfoEditor: SectionInfoEditRequest?
     @Published var aiChatSection: AIOrganizationItem?
     lazy var aiChat = AIChatController(send: { [weak self] request in
         guard let self else { throw AIOrganizationError.invalidInput }
@@ -189,7 +191,7 @@ final class AppModel: ObservableObject {
     private var focusExpectedOutlines: [String: FileFocusOutline] = [:]
     @Published var projects: [WorkspaceProject] = []
     @Published var selectedProjectID = "" {
-        didSet { if oldValue != selectedProjectID { organizationSession = nil; aiOrganization.cancel(); lastAIChanges = nil; aiUndoAvailable = false; aiChatSection = nil } }
+        didSet { if oldValue != selectedProjectID { organizationSession = nil; sectionInfoEditor = nil; aiOrganization.cancel(); lastAIChanges = nil; aiUndoAvailable = false; aiChatSection = nil } }
     }
     @Published var projectManagementPresented = false
     @Published var settingsPresented = false
@@ -408,19 +410,50 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func selectFolder(_ id: String?, unfiled: Bool = false) {
+    func selectFolder(_ id: String?, unfiled: Bool = false, preservingFilters: Bool = false) {
+        let enteringFolderFromOverview = id != nil && isFolderOverview
         selectFile(nil)
         selectedFolderID = id; showsUnfiledSections = unfiled
-        filter = .all; query = ""; platformFilter = nil; statusFilter = nil
-        visibilityFilter = .all; prdAssociationFilter = .all; userEditFilter = .all
+        filter = .all
+        // At the overview, status belongs to the folder itself. Once inside,
+        // it belongs to member sections, so do not reuse that outer-level filter.
+        if preservingFilters && enteringFolderFromOverview { statusFilter = nil }
+        if !preservingFilters {
+            query = ""; platformFilter = nil; statusFilter = nil
+            visibilityFilter = .all; prdAssociationFilter = .all; userEditFilter = .all
+        }
     }
 
-    func moveToFolder(ids: [String], folderID: String?) {
+    func setFolderStatus(_ status: WorkStatus, folderID: String) {
         guard !isBusy, !storageFailure else { return }
         do {
-            sectionFolders = try SectionFolderStore(directory: directory).assign(sectionIDs: ids, to: folderID)
-            infoMessage = folderID == nil ? L10n.tr("已移出文件夹，设计和进度保留。", "Removed from folder; designs and progress preserved.") : L10n.tr("已移入文件夹，设计和进度保留。", "Moved into folder; designs and progress preserved.")
+            let updated = try SectionFolderStore(directory: directory).setStatus(id: folderID, status: status)
+            if let index = sectionFolders.firstIndex(where: { $0.id == folderID }) { sectionFolders[index] = updated }
+            infoMessage = L10n.tr("文件夹状态已更新为「\(status.title)」，成员进度保留。", "Folder status is now ‘\(status.title)’. Member progress is unchanged.")
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    @discardableResult
+    func moveToFolder(ids: [String], folderID: String?) -> Bool {
+        guard !isBusy, !storageFailure else { return false }
+        if folderID == nil {
+            let selected = Set(ids)
+            let proposedFolders = sectionFolders.map { folder -> SectionFolder in
+                var next = folder; next.sectionIDs.removeAll { selected.contains($0) }; return next
+            }
+            let remainingOwners = SectionFolderBrowsing.ownership(folders: proposedFolders,
+                parentByID: sectionLookup.compactMapValues(\.parentSectionID), moduleIDs: Set(allModules.map(\.id)))
+            guard selected.allSatisfy({ remainingOwners[$0] == nil }) else {
+                errorMessage = L10n.tr("部分分区仍随上级归档。请将上级一同移出，或移入另一个文件夹。", "Some sections still belong to a folder through their parent. Move the parent out as well, or move these sections to another folder.")
+                return false
+            }
+        }
+        do {
+            sectionFolders = try SectionFolderStore(directory: directory).assign(sectionIDs: ids, to: folderID)
+            let title = sectionFolders.first { $0.id == folderID }?.title ?? ""
+            infoMessage = folderID == nil ? L10n.tr("已移出文件夹，可在全部分区查看。", "Moved out; available in All sections.") : L10n.tr("已移入「\(title)」，打开文件夹查看。", "Moved into ‘\(title)’. Open the folder to view.")
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
     }
 
     func saveFolderName(id: String?, title: String, members: [String], projectID: String) throws {
@@ -429,6 +462,7 @@ final class AppModel: ObservableObject {
         if let id { _ = try disk.rename(id: id, title: title) }
         else { _ = try disk.create(title: title, sectionIDs: members) }
         sectionFolders = try disk.list()
+        infoMessage = id == nil ? L10n.tr("文件夹已创建，打开文件夹查看成员。", "Folder created. Open it to view its sections.") : L10n.tr("文件夹名称已更新。", "Folder renamed.")
     }
 
     func saveFolderMembers(id: String, members: [String], projectID: String) throws {
@@ -749,20 +783,92 @@ final class AppModel: ObservableObject {
         refreshDockBadge()
         infoMessage = L10n.tr("当前项目的更新已标为已读；分区的待复核标记仍保留，需逐项确认。", "Project updates marked as read. Section review flags remain and need individual confirmation.")
     }
+    /// Root browsing keeps filed designs inside folders, including search results.
+    var isFolderOverview: Bool {
+        filter == .all && !showChanges && !hasFolderScope && selectedFileKey == nil && selectedPageID == nil && selectedSectionParentID == nil
+    }
+    var hasSectionCriteria: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || platformFilter != nil || statusFilter != nil || visibilityFilter != .all || prdAssociationFilter != .all || userEditFilter != .all
+    }
+    var folderOwnership: [String: String] {
+        SectionFolderBrowsing.ownership(folders: sectionFolders,
+            parentByID: sectionLookup.compactMapValues(\.parentSectionID), moduleIDs: Set(allModules.map(\.id)))
+    }
+    func folderContaining(_ module: ModuleRecord) -> SectionFolder? {
+        let owner = folderOwnership[module.id]
+        return sectionFolders.first { $0.id == owner }
+    }
+    private func visibleFolderRoots(_ folder: SectionFolder, owners: [String: String]) -> Set<String> {
+        let visible = Set(allModules.filter { !isUserHidden($0) }.map(\.id))
+        let direct = Set(folder.sectionIDs).intersection(visible)
+        return Set(direct.filter { id in
+            var current = sectionLookup[id]?.parentSectionID
+            var seen: Set<String> = [id]
+            while let parent = current, seen.insert(parent).inserted, owners[parent] == folder.id {
+                if direct.contains(parent) { return false }
+                current = sectionLookup[parent]?.parentSectionID
+            }
+            return true
+        })
+    }
+    var folderReviewCounts: [String: Int] {
+        let ownership = folderOwnership
+        var counts: [String: Int] = [:]
+        for module in allModules where platformProgress(for: module).needsReview && !isUserHidden(module) {
+            if let folderID = ownership[module.id] { counts[folderID, default: 0] += 1 }
+        }
+        return counts
+    }
+    func folderReviewCount(_ folder: SectionFolder) -> Int { folderReviewCounts[folder.id, default: 0] }
+    func showFolderReview(_ folder: SectionFolder) {
+        selectFolder(folder.id)
+        filter = .needsReview
+    }
+    var folderMatchingModules: [ModuleRecord] { filteredModules(ignoreStatus: isFolderOverview) }
+    var visibleFolders: [SectionFolder] {
+        guard isFolderOverview else { return [] }
+        let owners = folderOwnership
+        let matchingIDs = Set(folderMatchingModules.compactMap { owners[$0.id] })
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folders = sectionFolders.filter { folder in
+            guard statusFilter == nil || folder.status == statusFilter else { return false }
+            if !hasSectionCriteria { return true }
+            let onlyFolderCriteria = platformFilter == nil && visibilityFilter == .all && prdAssociationFilter == .all && userEditFilter == .all
+            return matchingIDs.contains(folder.id) || (onlyFolderCriteria && (term.isEmpty || folder.title.localizedCaseInsensitiveContains(term)))
+        }
+        switch sectionSort {
+        case .name: return folders.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .recentChanges: return folders.sorted { $0.updatedAt > $1.updatedAt }
+        case .status:
+            let rank = Dictionary(WorkStatus.allCases.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+            return folders.sorted { (rank[$0.status] ?? 0) < (rank[$1.status] ?? 0) }
+        default: return folders
+        }
+    }
     var modules: [ModuleRecord] {
+        let matching = matchingModules
+        guard isFolderOverview else { return matching }
+        let owners = folderOwnership
+        return matching.filter { owners[$0.id] == nil }
+    }
+    var matchingModules: [ModuleRecord] { filteredModules() }
+    private func filteredModules(ignoreStatus: Bool = false) -> [ModuleRecord] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSharedPRD = prdAttachments.contains { $0.isProjectWide }
         let linkedSections = Set(prdAttachments.flatMap(\.sectionIDs))
-        let folderIDs = selectedFolder.map { Set($0.sectionIDs) }
-        let filedIDs = showsUnfiledSections ? Set(sectionFolders.flatMap(\.sectionIDs)) : []
+        let owners = folderOwnership
+        let folderIDs = selectedFolder.map { visibleFolderRoots($0, owners: owners) }
+        let folderTitles = Dictionary(sectionFolders.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         let matching = allModules.filter { m in
-            guard !isUserHidden(m) else { return false }
-            guard selectedFolderID == nil || folderIDs?.contains(m.id) == true else { return false }
-            guard !showsUnfiledSections || !filedIDs.contains(m.id) else { return false }
+            guard filter == .hidden ? excludedModuleIDs.contains(m.id) : !isUserHidden(m) else { return false }
+            if let selectedFolderID {
+                guard hasSectionCriteria || filter != .all || selectedSectionParentID != nil ? owners[m.id] == selectedFolderID : folderIDs?.contains(m.id) == true else { return false }
+            }
+            guard !showsUnfiledSections || owners[m.id] == nil else { return false }
             guard selectedFileKey == nil || m.fileKey == selectedFileKey else { return false }
             guard selectedPageID == nil || m.pageID == selectedPageID else { return false }
             guard platformFilter == nil || platformTags(for: m).contains(platformFilter!) else { return false }
-            guard statusFilter == nil || status(for: m) == statusFilter else { return false }
+            guard ignoreStatus || statusFilter == nil || status(for: m) == statusFilter else { return false }
             guard visibilityFilter == .all || (visibilityFilter == .hidden ? m.isHidden : !m.isHidden) else { return false }
             guard userEditFilter.includes(progress(for: m), pendingNotes: settings.pendingNotes[m.id]) else { return false }
             let hasPRD = hasSharedPRD || linkedSections.contains(m.id)
@@ -773,12 +879,12 @@ final class AppModel: ObservableObject {
             case .projectWide: guard hasSharedPRD else { return false }
             }
             // Search and focused work queues include nested sections. The default overview preserves hierarchy.
-            if selectedSectionParentID != nil || (!hasFolderScope && term.isEmpty && filter == .all && platformFilter == nil && statusFilter == nil && visibilityFilter == .all && prdAssociationFilter == .all && userEditFilter == .all) {
+            if selectedSectionParentID != nil || (selectedFolderID == nil && term.isEmpty && filter == .all && platformFilter == nil && statusFilter == nil && visibilityFilter == .all && prdAssociationFilter == .all && userEditFilter == .all) {
                 guard sectionLookup[m.id]?.parentSectionID == selectedSectionParentID else { return false }
             }
-            guard term.isEmpty || displayTitle(for: m).localizedCaseInsensitiveContains(term) || progress(for: m).materialSummary.localizedCaseInsensitiveContains(term) || m.name.localizedCaseInsensitiveContains(term) || m.path.localizedCaseInsensitiveContains(term) || m.nodeID.contains(term) else { return false }
+            guard term.isEmpty || displayTitle(for: m).localizedCaseInsensitiveContains(term) || progress(for: m).materialSummary.localizedCaseInsensitiveContains(term) || m.name.localizedCaseInsensitiveContains(term) || m.path.localizedCaseInsensitiveContains(term) || m.nodeID.contains(term) || owners[m.id].flatMap({ folderTitles[$0] })?.localizedCaseInsensitiveContains(term) == true else { return false }
             switch filter {
-            case .all, .unclassified: return true
+            case .all, .unclassified, .hidden: return true
             case .starred: return progress(for: m).starred
             case .needsReview: return platformProgress(for: m).needsReview
             case .notStarted: return status(for: m) == .notStarted
@@ -787,7 +893,7 @@ final class AppModel: ObservableObject {
             }
         }
         let latest = Dictionary(state.changes.map { ("\($0.fileKey):\($0.nodeID)", $0.date) }, uniquingKeysWith: max)
-        let statusOrder: [WorkStatus] = [.notStarted, .inProgress, .blocked, .done]
+        let statusOrder = WorkStatus.allCases
         let manualIDs = sectionSort == .manual ? (state.sectionOrganization?.orderedIDs(fallback: visualModuleIDs) ?? visualModuleIDs) : []
         let manualRank = Dictionary(manualIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
         return matching.sorted { a, b in
@@ -822,6 +928,54 @@ final class AppModel: ObservableObject {
     func displayTitle(for module: ModuleRecord) -> String {
         let title = progress(for: module).localTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? module.name : title
+    }
+
+    func presentSectionInfoEditor(_ module: ModuleRecord) {
+        sectionInfoEditor = makeSectionInfoEditRequest(for: module)
+    }
+
+    func makeSectionInfoEditRequest(for module: ModuleRecord) -> SectionInfoEditRequest? {
+        guard !isBusy, !storageFailure, module.type == "SECTION",
+              let current = allModules.first(where: { $0.id == module.id }), !selectedProjectID.isEmpty,
+              state.snapshots[current.fileKey]?.nodes.contains(where: { $0.id == current.nodeID && $0.type == "SECTION" }) == true else { return nil }
+        let value = progress(for: current)
+        return SectionInfoEditRequest(moduleID: current.id, projectID: selectedProjectID,
+            sourceTitle: current.name, localTitle: value.localTitle, materialSummary: value.materialSummary)
+    }
+
+    /// Developer-owned metadata only. A draft owns these two fields, not the whole
+    /// progress record; status, notes, tags, and newer unrelated edits are retained.
+    func saveSectionInfo(_ request: SectionInfoEditRequest, title: String, summary: String) async -> Bool {
+        let values: (title: String, summary: String)
+        do { values = try SectionInfoEditRequest.validated(title: title, summary: summary) }
+        catch { errorMessage = error.localizedDescription; return false }
+        guard selectedProjectID == request.projectID else {
+            errorMessage = SectionInfoEditingError.projectChanged.localizedDescription; return false
+        }
+        await waitForLocalWrites()
+        guard selectedProjectID == request.projectID else {
+            errorMessage = SectionInfoEditingError.projectChanged.localizedDescription; return false
+        }
+        guard let module = allModules.first(where: { $0.id == request.moduleID }),
+              state.snapshots[module.fileKey]?.nodes.contains(where: { $0.id == module.nodeID && $0.type == "SECTION" }) == true else {
+            errorMessage = SectionInfoEditingError.unavailable.localizedDescription; return false
+        }
+        let current = progress(for: module)
+        guard current.localTitle == request.localTitle, current.materialSummary == request.materialSummary else {
+            errorMessage = SectionInfoEditingError.conflict.localizedDescription; return false
+        }
+        guard let context = beginLocalWrite(L10n.tr("保存分区资料…", "Saving section details…")) else { return false }
+        defer { finishLocalWrite(context) }
+        let saved = await update({ next in
+            var value = next.progress[request.moduleID] ?? ModuleProgress()
+            value.localTitle = values.title; value.materialSummary = values.summary
+            next.progress[request.moduleID] = value
+        }, context: context)
+        if saved, matches(context) {
+            if sectionInfoEditor?.id == request.id { sectionInfoEditor = nil }
+            infoMessage = L10n.tr("分区标题与简介已保存。", "Section title and summary saved.")
+        }
+        return saved
     }
 
     func organizationItems(for modules: [ModuleRecord]) -> [AIOrganizationItem] {
@@ -975,8 +1129,24 @@ final class AppModel: ObservableObject {
         }
     }
     func openSection(_ module: ModuleRecord) { selectedModuleID = module.id }
-    func enterSection(_ module: ModuleRecord) { selectedFolderID = nil; showsUnfiledSections = false; selectedSectionParentID = module.id; selectedModuleID = nil; query = ""; platformFilter = nil; filter = .all }
-    func leaveSection() { selectedSectionParentID = selectedSectionParentID.flatMap { sectionLookup[$0]?.parentSectionID }; selectedModuleID = nil }
+    func browsableChildSections(for module: ModuleRecord) -> [ModuleRecord] {
+        let children = childSections(for: module)
+        let owners = folderOwnership
+        if let selectedFolderID { return children.filter { owners[$0.id] == selectedFolderID } }
+        if showsUnfiledSections { return children.filter { owners[$0.id] == nil } }
+        return children
+    }
+    func enterSection(_ module: ModuleRecord) {
+        selectedSectionParentID = module.id; selectedModuleID = nil
+        query = ""; platformFilter = nil; statusFilter = nil
+        visibilityFilter = .all; prdAssociationFilter = .all; userEditFilter = .all
+        filter = .all; showChanges = false
+    }
+    func leaveSection() {
+        if let current = selectedSectionParentID, selectedFolder?.sectionIDs.contains(current) == true { selectedSectionParentID = nil }
+        else { selectedSectionParentID = selectedSectionParentID.flatMap { sectionLookup[$0]?.parentSectionID } }
+        selectedModuleID = nil
+    }
     func platformTags(for module: ModuleRecord) -> [String] { progress(for: module).platformTags }
     func togglePlatformTag(_ tag: String, for module: ModuleRecord) {
         guard DevPlatform.tagCases.contains(where: { $0.rawValue == tag }) else { return }
@@ -988,7 +1158,7 @@ final class AppModel: ObservableObject {
     func orderedModules(status: WorkStatus) -> [ModuleRecord] {
         orderedModules(modules, status: status)
     }
-    private func orderedModules(_ modules: [ModuleRecord], status: WorkStatus) -> [ModuleRecord] {
+    func orderedModules(_ modules: [ModuleRecord], status: WorkStatus) -> [ModuleRecord] {
         let items = modules.filter { self.status(for: $0) == status }
         let layout = state.sectionOrganization?.boardLayout ?? settings.boardLayout
         let rank = Dictionary(layout.orderedIDs(for: status).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
