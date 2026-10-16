@@ -406,18 +406,19 @@ struct FigmanTutorialView: View {
             TutorialNotice("订阅分区与具体页面", symbol: "bell.badge", text: "在分区、子页面菜单或「更新与通知」中订阅更新。已订阅可取消、上移和下移，顺序会保存。未加载的范围不会自动下载；切换到对应项目或分组并成功同步后，才能核对其具体改动。重复版本与重叠订阅不会重复产生同一节点更新。")
             TutorialNotice("菜单栏与少打扰设置", symbol: "menubar.rectangle", text: "macOS 顶部菜单栏可查看未读、打开主窗口、同步当前项目或暂停提醒。关闭主窗口仍继续运行，退出 Layrune 停止同步与通知。系统通知默认关闭，仅主动开启时请求授权；默认停止编辑 2 分钟后合并提醒，两次提醒至少间隔 15 分钟，持续编辑最多合并 30 分钟，再遵守冷却与免打扰。可设置静默时段或暂停 1 小时；应用内未读一直保留。")
             TutorialStep("1", title: "手动读取更新", text: "在主窗口点「同步」或按 ⌘R，检查当前项目加载范围内的设计。范围未变且已有完整数据时，先尝试轻量版本检查；版本没变跳过内容下载，旧令牌缺少元数据权限则退回读取内容。失败的来源保留上次快照。")
-            TutorialStep("2", title: "按需打开自动同步", text: "新项目未知席位推荐手动同步。设置 →「Figma 请求方案」可选后台仅检查更新，或后台检查并同步，间隔可改为 5–1440 分钟。更多菜单显示当前实际间隔，启用时可先仅检查更新。只在应用运行、已有授权且不忙时处理当前项目，退出后不继续。")
+            TutorialStep("2", title: "按需打开自动同步", text: "更多菜单或设置 →「Figma 请求方案」可明确选择「手动同步」「仅检查更新 · 需手动同步」「检查并自动同步」。仅检查只提醒，不下载新内容；自动同步完成后直接查看即可。间隔可调为 5–1440 分钟，仅当前项目已加载范围参与，应用退出后停止。保留原推荐与自定义方案，不擅自增加请求量。")
             TutorialNotice("先查版本，再决定下载", symbol: "clock.arrow.circlepath", text: "更多操作中的「检查远端更新」与后台仅检查模式只读取版本元信息。发现新版本会提示内容未同步，由你选择继续下载；缺少元数据权限时提示问题，不自动退回读取内容。仅检查仍会产生 Tier 3 请求，新版号也不能告诉你具体哪张设计改了。")
-            TutorialStep("3", title: "查看设计发生了什么", text: "首次完整读取所选范围建立基线，新加载的来源也先建立基线，缩小范围不制造删除提醒。后续同步发现可比较变化时，顶部显示更新提示，侧栏「近期变更」显示未读数字。默认还会弹出「设计已更新，请复核」、播放提示音并提醒 Dock。点「查看更新」检查新增、修改和移除；只是看列表不会自动标为已读。")
+            TutorialStep("3", title: "查看设计发生了什么", text: "首次完整读取所选范围建立基线，新加载的来源也先建立基线，缩小范围不制造删除提醒。后续同步发现可比较变化时，顶部显示「N 条变更已保存到本机」，说明这批变更已下载，无需为它们再次同步。点「查看变更」检查新增、修改和移除；只是看列表不会自动标为已读。系统订阅通知也会说明变更已保存在本机。")
             TutorialStep("4", title: "单独复核设计变化", text: "完整可比较快照确认新增、修改或移除后，相关分区自动标为「设计已更新 · 待复核」，包括未开始、待排期或尚未记录进度的分区；原开发状态和备注保留。点侧栏「待复核」，或详情上方「设计已更新 · 去复核」进入开发记录。文件夹卡片显示成员待复核数，可点击查看，不会改变文件夹自己的开发状态。")
             TutorialRows(rows: [
                 ("需要修改", "确认这次变化影响实现，分区转为进行中，继续开发。"),
                 ("不影响当前实现", "确认变化无需返工，保持原有状态，并确认这一分区的复核。"),
                 ("本批已阅", "将当前项目所有已记录更新标为已读，不替代逐个分区复核，也不修改开发状态。还有待复核分区时，顶部会继续提醒。"),
-                ("稍后复核", "只关闭更新弹窗，不标为已读、不消除待复核。顶部提示、待复核数量与 Dock 角标继续帮助跟进。")
+                ("稍后查看", "可以继续开发；不点击「本批已阅」或明确确认复核时，未读和待复核仍保留。")
             ])
-            TutorialNotice("新版本提示不等于内容已读齐", symbol: "arrow.down.circle", text: "初次导入先建立基线；仅发现新版号或读取不完整时，不猜测具体分区变化。出现「文件有新版本，内容尚未同步完成」时，画面仍是旧快照，点「继续同步」后再核对。已确认复核的同一次变化重复读取不会再次标记；后续新变化仍会提醒。429 冷却会保存在本机，重启后也须等待，调高并发不会跳过限流。")
-            TutorialNotice("可以降低打扰，不隐藏待办", symbol: "bell", text: "在设置关闭「设计更新时突出提醒」后，不再弹窗、播放提示音或主动提醒 Dock；更新记录和持续的未读 / 待复核提示仍保留。修改状态或同列排序也不等于已经复核，只有明确确认当前设计或完成当前版本才会解除待复核。")
+            TutorialNotice("新版本提示不等于内容已读齐", symbol: "arrow.down.circle", text: "初次导入先建立基线；仅发现新版号或读取不完整时，不猜测具体分区变化。出现「文件有新版本 · 尚未同步」时，画面仍是已有快照。仅检查模式需点「同步最新设计」；自动同步模式会在下次尝试下载，也可现在同步。进行中不需要重复点击；失败、取消或未完成会保留重试入口。已确认复核的同一次变化重复读取不会再次标记；后续新变化仍会提醒。429 冷却会保存在本机，重启后也须等待，调高并发不会跳过限流。")
+            TutorialNotice("可以降低打扰，不隐藏待办", symbol: "bell", text: "「设计更新时突出提醒」控制应用内横幅的强调程度，系统订阅通知另有开关、声音与免打扰设置；关闭通知不删除更新记录或未读 / 待复核提示。修改状态或同列排序也不等于已经复核，只有明确确认当前设计或完成当前版本才会解除待复核。")
+            TutorialNotice("不确定时看右下角同步状态", symbol: "checkmark.icloud", text: "点主窗口右下角的同步状态，可看当前方式、最近版本检查、最近完整同步和下次自动尝试时间。缺少授权会明确显示等待确认；忙碌或网络异常时可能延后。检查时间不等于内容下载时间；完整同步指设计内容，截图仍按需加载。旧项目没有可信记录时显示「暂无记录」，不会编造最新时间。")
             TutorialNotice("同步保留你的开发记录", symbol: "arrow.triangle.2.circlepath", text: "进度、备注、关注和平台标签与源设计分开维护。来源移除后，近期变更仍会保留已有本地记录。若提示已移除分区待确认，点「查看待确认移除」，核对后点「确认已知悉移除」；只解除这次待复核提醒，原有状态与备注仍保留。")
             TutorialNotice("变更记录不是逐像素对比", symbol: "eye", text: "应用依据实际返回的结构和内容建立比较，不能替代逐屏视觉、业务语义或交互验收。不同读取范围之间不能直接推断完整变化；API 未返回的内容不视为已核对。")
         }
@@ -827,6 +828,7 @@ private struct EnglishFigmanTutorialView: View {
             TutorialStep("4", title: "Copy or start Codex", text: "Copy to AI remains available. To start a Codex chat and execution directly, first select the associated local project and enter extra instructions. You can change the project later. A previous prompt is offered as a suggestion; Tab fills it without executing. Only a returned real chat and started execution count as success. Opening a link or copying text is not an execution result.")
             TutorialNotice("Check the export result", symbol: "folder", text: "AI export can take time while collecting images and PDFs; follow its visible progress. After completion, you can copy the output folder, reveal it in Finder, or copy instructions separately. Automatic folder copying can be disabled. Existing links remain usable even when PDF generation is unavailable.")
         case 7:
+            TutorialNotice("Do I need to sync?", symbol: "checkmark.icloud", text: "Changes marked saved locally are ready to review; this batch needs no further sync. A new remote version marked not synced still needs downloading. Choose Manual sync, Check only · Sync manually, or Check and automatically sync in More or Settings. The footer sync-status panel separates the last version check from the last complete sync and shows the next automatic attempt or missing authorization. Only the current project's loaded scope is processed while the app runs. Busy periods or network issues can delay it. Preview images load on demand.")
             TutorialStep("1", title: "Sync and review", text: "Sync refreshes selected content against a pinned design version. The first complete observation establishes a baseline, not an invented update. Later comparable observations create recent changes while keeping progress, notes and tags.")
             TutorialStep("2", title: "Resolve review warnings", text: "A changed section that was in progress or done can require review. Open the change, inspect the current design and explicitly acknowledge or mark that more work is needed. Reordering a card is not a review. Removed sources retain local records until you acknowledge the removal.")
             TutorialRows(rows: [("Metadata check", "A newer file version does not identify which section changed. Sync the selected scope before making that claim."), ("Authorization 401/403", "Reconnect or correct account access and required scopes. More permissions do not remove rate limits."), ("Conflict 409", "A request conflict is distinct from authorization and rate limiting. Preserve completed work and revalidate the remote version before resuming; do not assume a specific undocumented conflict cause."), ("Rate limit 429", "Respect Retry-After. Cooldowns survive restart; increasing concurrency does not bypass them. Resumption reuses only validated batches from the matching version.")])

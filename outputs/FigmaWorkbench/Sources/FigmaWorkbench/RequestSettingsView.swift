@@ -41,8 +41,9 @@ struct RequestSettingsView: View {
                 ForEach(1...8, id: \.self) { Text(L10n.tr("\($0) 路", "\($0) tasks")).tag($0) }
             }.id("requests.concurrency.\(L10n.language.rawValue)")
             Picker(L10n.tr("应用运行期间", "While the app runs"), selection: $model.requestSettings.backgroundMode) {
-                ForEach(FigmaBackgroundMode.allCases) { Text($0.title).tag($0) }
+                ForEach(FigmaBackgroundMode.allCases) { Text($0.clearTitle).tag($0) }
             }.id("requests.backgroundMode.\(L10n.language.rawValue)")
+            Text(model.requestSettings.backgroundMode.userExplanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Stepper(L10n.tr("检查 / 同步间隔：\(model.requestSettings.syncIntervalMinutes) 分钟", "Check / sync every \(model.requestSettings.syncIntervalMinutes) minutes"),
                     value: $model.requestSettings.syncIntervalMinutes, in: 5...1440, step: 5)
                 .disabled(model.requestSettings.backgroundMode == .manual)

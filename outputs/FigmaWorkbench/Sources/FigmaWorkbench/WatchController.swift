@@ -231,9 +231,9 @@ final class WatchController: NSObject, ObservableObject, UNUserNotificationCente
             let ready = saved.readyNotices(at: Date())
             guard !ready.isEmpty else { return }
             let content = UNMutableNotificationContent()
-            content.title = L10n.tr("订阅的设计已更新", "Your subscribed designs changed")
+            content.title = L10n.tr("订阅变更已保存到本机", "Subscribed changes are saved locally")
             let names = Array(Set(ready.flatMap(\.targetTitles))).sorted().prefix(3).joined(separator: " · ")
-            content.body = names + L10n.tr("\n共 \(ready.count) 组变更，打开 Layrune 查看。", "\n\(ready.count) update groups. Open Layrune to review.")
+            content.body = names + L10n.tr("\n共 \(ready.count) 组变更，可直接打开 Layrune 查看，无需为这批变更再次同步。", "\n\(ready.count) change groups. Review directly in Layrune; this batch needs no further sync.")
             if saved.preferences.sound { content.sound = .default }
             content.userInfo = ["figman-watch": true]
             let identifier = "figman-watch-" + SHA256.hash(data: Data(ready.flatMap(\.eventKeys).sorted().joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()

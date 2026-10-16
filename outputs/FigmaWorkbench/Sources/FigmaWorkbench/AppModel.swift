@@ -48,9 +48,10 @@ private struct LocalSettings: Codable, Sendable {
     var loadingGroups: [LoadingGroup] = []
     var activeLoadingGroupID: String?
     var remoteVersions: [String: String] = [:]
+    var syncRecord: DesignSyncRecord?
 
     init() {}
-    enum CodingKeys: String, CodingKey { case sourceLinks, automaticSync, requestSettings, boardLayout, sectionSort, seenChangeIDs, pendingNotes, focusScopes, focusOutlines, loadingGroups, activeLoadingGroupID, remoteVersions }
+    enum CodingKeys: String, CodingKey { case sourceLinks, automaticSync, requestSettings, boardLayout, sectionSort, seenChangeIDs, pendingNotes, focusScopes, focusOutlines, loadingGroups, activeLoadingGroupID, remoteVersions, syncRecord }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sourceLinks = try values.decodeIfPresent([String].self, forKey: .sourceLinks) ?? []
@@ -65,6 +66,7 @@ private struct LocalSettings: Codable, Sendable {
         loadingGroups = try values.decodeIfPresent([LoadingGroup].self, forKey: .loadingGroups) ?? []
         activeLoadingGroupID = try values.decodeIfPresent(String.self, forKey: .activeLoadingGroupID)
         remoteVersions = try values.decodeIfPresent([String: String].self, forKey: .remoteVersions) ?? [:]
+        syncRecord = try values.decodeIfPresent(DesignSyncRecord.self, forKey: .syncRecord)
     }
 }
 
@@ -144,6 +146,8 @@ final class AppModel: ObservableObject {
     }
     @Published var activityText = L10n.tr("准备工作台", "Preparing workspace")
     @Published private(set) var syncStartedAt: Date?
+    @Published private(set) var activeSyncOperation: DesignSyncOperation?
+    @Published private(set) var nextAutomaticSyncAt: Date?
     @Published private(set) var syncDetail = ""
     @Published private(set) var syncCancelling = false
     @Published private(set) var syncDownloadBytes: Int64?
@@ -258,6 +262,7 @@ final class AppModel: ObservableObject {
     private let offlineTest: Bool
     private var settings = LocalSettings()
     private var timer: Timer?
+    private var automaticTimerGeneration = UUID()
     private var prdObserver: AnyCancellable?
     private var started = false
     private var storageFailure = false
@@ -285,7 +290,7 @@ final class AppModel: ObservableObject {
     private var pendingImport: String?
     private var syncRunKeys: Set<String> = []
     private var announcedSyncRun = false
-    private var syncTask: Task<Void, Never>?
+    private var syncTask: Task<DesignSyncOutcome, Never>?
     private var syncOperationID: UUID?
     private var syncTransferID: UUID?
     private var receivingDesign = false
@@ -368,7 +373,46 @@ final class AppModel: ObservableObject {
         } catch { errorMessage = L10n.tr("应用设置保存失败：\(error.localizedDescription)", "Could not save app settings: \(error.localizedDescription)") }
     }
     var automaticSyncDescription: String {
-        L10n.tr("每 \(requestSettings.syncIntervalMinutes) 分钟", "Every \(requestSettings.syncIntervalMinutes) minutes · ") + (requestSettings.backgroundMode == .checkOnly ? L10n.tr("检查更新", "Check updates") : L10n.tr("同步", "Sync"))
+        switch requestSettings.backgroundMode {
+        case .manual: return L10n.tr("手动同步", "Manual sync")
+        case .checkOnly: return L10n.tr("每 \(requestSettings.syncIntervalMinutes) 分钟仅检查，需手动同步", "Check every \(requestSettings.syncIntervalMinutes) minutes; sync manually")
+        case .fullSync: return L10n.tr("每 \(requestSettings.syncIntervalMinutes) 分钟自动同步", "Automatically sync every \(requestSettings.syncIntervalMinutes) minutes")
+        }
+    }
+
+    private var activeSyncScopes: [String: FileFocusScope] {
+        let keys = Set(state.snapshots.keys).union(settings.focusScopes.keys)
+        return Dictionary(uniqueKeysWithValues: keys.compactMap { key in
+            let scope = settings.focusScopes[key] ?? state.snapshots[key]?.focusScope ?? .all
+            return scope.isEmpty ? nil : (key, scope)
+        })
+    }
+
+    /// A failed first import still has a saved source/scope and must remain retryable.
+    var hasDesignSyncSources: Bool {
+        !activeSyncScopes.isEmpty || !settings.sourceLinks.isEmpty || !sources.isEmpty
+    }
+
+    private var syncScopeIdentity: String {
+        let scopes = activeSyncScopes
+        let entries = scopes.keys.sorted().map { key -> [String] in
+            let scope = scopes[key]!
+            return [key, scope.isAll ? "all" : "selected", scope.selectedPageIDs.sorted().joined(separator: ","), scope.selectedRootIDs.sorted().joined(separator: ",")]
+        }
+        let encoded = (try? JSONEncoder().encode([selectedProjectID] + entries.map { $0.joined(separator: "|") })) ?? Data()
+        return SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var syncStatusRecord: DesignSyncRecord {
+        guard let record = settings.syncRecord, record.scopeIdentity == syncScopeIdentity else { return DesignSyncRecord() }
+        return record
+    }
+
+    var incompleteSyncFileCount: Int {
+        activeSyncScopes.filter { key, scope in
+            guard let snapshot = state.snapshots[key] else { return true }
+            return !snapshot.isCompleteForScope || !snapshot.canRestrict(to: scope) || state.incompleteSnapshots[key] != nil
+        }.count
     }
 
     func saveRequestSettings() {
@@ -524,10 +568,12 @@ final class AppModel: ObservableObject {
 
     /// The low-cost background mode reads metadata only. It must never fall back to
     /// downloading design contents when a token lacks file_metadata:read.
-    func checkRemoteUpdates() async {
+    func checkRemoteUpdates(allowAuthorizationPrompt: Bool = true) async {
         guard !isBusy, !storageFailure, !sources.isEmpty else { return }
         do {
-            guard let token = try tokenForSync() else { connectionPresented = true; return }
+            guard let token = try tokenForSync(allowAuthorizationPrompt: allowAuthorizationPrompt) else {
+                if allowAuthorizationPrompt { connectionPresented = true }; return
+            }
             await checkRemoteUpdates(using: { [api] key in try await api.fetchMetadata(key: key, token: token) })
         } catch { errorMessage = L10n.tr("版本检查未完成：\(error.localizedDescription)", "Version check did not finish: \(error.localizedDescription)") }
     }
@@ -539,11 +585,11 @@ final class AppModel: ObservableObject {
         let requestedSources = sources.filter { settings.focusScopes[$0.fileKey]?.isEmpty != true }
         guard !requestedSources.isEmpty else { return }
         let generation = workspaceGeneration
-        await runSyncOperation(started: L10n.tr("检查远端设计版本…", "Checking remote design versions…"), detail: L10n.tr("只读取版本信息，可随时取消。", "Reading version metadata only. You can cancel anytime."),
+        await runSyncOperation(kind: .checking, started: L10n.tr("检查远端设计版本…", "Checking remote design versions…"), detail: L10n.tr("只读取版本信息，可随时取消。", "Reading version metadata only. You can cancel anytime."),
             cancelled: L10n.tr("版本检查已取消", "Version check cancelled"), cancellationInfo: L10n.tr("检查已取消，之前确认的更新、设计和开发进度保留。", "Check cancelled. Previously confirmed updates, designs and progress are retained."),
             failure: L10n.tr("版本检查未完成", "Version check did not finish")) { operationID in
                 var pending = self.settings.remoteVersions
-                var changed = 0
+                var missingVersions = 0
                 self.syncTotalBatches = requestedSources.count
                 for (index, source) in requestedSources.enumerated() {
                     try Task.checkCancellation()
@@ -551,23 +597,28 @@ final class AppModel: ObservableObject {
                     let metadata = try await fetchMetadata(source.fileKey)
                     try Task.checkCancellation()
                     guard generation == self.workspaceGeneration, operationID == self.syncOperationID else { throw CancellationError() }
-                    if let version = metadata.version {
-                        if version != source.version {
-                            if pending[source.fileKey] != version { changed += 1 }
+                    if let version = metadata.version, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if version != source.version || !source.isCompleteForScope || self.state.incompleteSnapshots[source.fileKey] != nil {
                             pending[source.fileKey] = version
                         } else { pending.removeValue(forKey: source.fileKey) }
-                    }
+                    } else { missingVersions += 1 }
                     self.syncCompletedBatches = index + 1
                 }
                 try Task.checkCancellation()
                 let previous = self.settings.remoteVersions
                 self.settings.remoteVersions = pending
-                guard self.saveSettings() else { self.settings.remoteVersions = previous; return }
+                guard self.saveSettings() else { self.settings.remoteVersions = previous; return .failed }
                 self.objectWillChange.send()
+                if missingVersions > 0 {
+                    self.activityText = L10n.tr("版本检查未全部完成", "Version check incomplete")
+                    self.infoMessage = L10n.tr("\(missingVersions) 个文件未返回有效版本，尚不能确认最新状态；此前的更新提示和本机设计已保留。", "\(missingVersions) files returned no usable version. Their latest state is unconfirmed; previous update indicators and local designs are retained.")
+                    return .incomplete
+                }
                 self.activityText = L10n.tr("版本检查完成", "Version check complete")
                 self.infoMessage = self.pendingRemoteUpdateCount > 0 ? L10n.tr("远端文件有更新，点击同步读取所选范围；原开发进度保留。", "Remote files have updates. Sync to read the selected scope; existing progress is retained.") : L10n.tr("未发现新的文件版本。", "No new file versions found.")
                 // Persistent update indicators remain visible. External interruption is
                 // handled only by the subscription policy (merge, cooldown and quiet hours).
+                return .succeeded
             }
         await refreshRequestDiagnostics()
     }
@@ -612,7 +663,7 @@ final class AppModel: ObservableObject {
     /// Call only with isBusy held. Invalidate pending UI/network work before changing the store.
     private func loadProject(_ catalog: ProjectCatalog) async throws {
         let nextDirectory = try projectStore.directory(for: catalog.selectedProjectID)
-        timer?.invalidate(); timer = nil
+        timer?.invalidate(); timer = nil; automaticTimerGeneration = UUID(); nextAutomaticSyncAt = nil; activeSyncOperation = nil
         invalidatePreviews()
         let generation = workspaceGeneration
         let buildID = UUID()
@@ -788,7 +839,7 @@ final class AppModel: ObservableObject {
     var unreadChangeCount: Int { state.changes.filter { isActiveChange($0) && !settings.seenChangeIDs.contains($0.id) }.count }
     var pendingRemoteUpdateCount: Int {
         settings.remoteVersions.filter { key, version in
-            state.snapshots[key] != nil && state.snapshots[key]?.version != version && settings.focusScopes[key]?.isEmpty != true
+            state.snapshots[key] != nil && (state.snapshots[key]?.version != version || state.snapshots[key]?.isCompleteForScope != true || state.incompleteSnapshots[key] != nil) && settings.focusScopes[key]?.isEmpty != true
         }.count
     }
     var removedReviewChanges: [DesignChange] {
@@ -1624,9 +1675,9 @@ final class AppModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
-    private func tokenForSync() throws -> String? {
+    private func tokenForSync(allowAuthorizationPrompt: Bool = true) throws -> String? {
         guard !offlineTest else { return nil }
-        if credentialNeedsUnlock { connectionPresented = true; return nil }
+        if credentialNeedsUnlock { if allowAuthorizationPrompt { connectionPresented = true }; return nil }
         // With the configured authentication provider this is only a presence marker;
         // every HTTP request obtains its current PAT/Bearer header from the session actor.
         return sessionToken
@@ -1821,56 +1872,143 @@ final class AppModel: ObservableObject {
         syncTask?.cancel()
     }
 
+    private struct SyncRunSummary {
+        var requested: Set<String> = []
+        var completed: Set<String> = []
+        var failures: [String] = []
+        var hasPartial = false
+        var shouldStop = false
+        mutating func merge(_ other: Self) {
+            requested.formUnion(other.requested); completed.formUnion(other.completed)
+            failures.append(contentsOf: other.failures)
+            hasPartial = hasPartial || other.hasPartial
+            shouldStop = shouldStop || other.shouldStop
+        }
+        var outcome: DesignSyncOutcome {
+            if failures.isEmpty && !requested.isEmpty && requested.isSubset(of: completed) { return .succeeded }
+            return hasPartial || !completed.isEmpty ? .incomplete : .failed
+        }
+    }
+
+    private func publishSyncSummary(_ summary: SyncRunSummary) -> DesignSyncOutcome {
+        let outcome = summary.outcome
+        if outcome == .succeeded {
+            activityText = L10n.tr("同步完成 · \(summary.completed.count) 个文件", "Sync complete · \(summary.completed.count) files")
+            infoMessage = L10n.tr("设计内容已同步到本机，无需再次同步。未变版本复用本机数据；截图在浏览时按需加载。", "Design content is synced locally; no additional sync is needed. Unchanged versions reuse local data; previews load as you browse.")
+        } else {
+            activityText = L10n.tr("同步未全部完成 · \(summary.completed.count)/\(summary.requested.count) 个文件", "Sync incomplete · \(summary.completed.count)/\(summary.requested.count) files")
+            infoMessage = L10n.tr("已完成的文件已保存；其余文件保留上次快照，可点击「继续同步」。", "Completed files are saved. Other files retain their previous snapshots; choose Resume sync to retry.")
+            if summary.failures.isEmpty && !summary.completed.isEmpty {
+                let unchecked = summary.requested.subtracting(summary.completed).count
+                infoMessage = L10n.tr("本次来源已同步；当前范围另有 \(unchecked) 个文件未在本轮核验，可同步整个项目确认最新内容。", "These sources are synced. Another \(unchecked) files in the active scope were not verified in this run; sync the project to confirm their latest content.")
+                errorMessage = nil
+            } else {
+                errorMessage = summary.failures.isEmpty
+                    ? L10n.tr("没有完成可验证的设计同步，请检查加载范围后重试。", "No verifiable design sync completed. Check the loading scope and try again.")
+                    : summary.failures.prefix(12).joined(separator: "\n")
+            }
+        }
+        return outcome
+    }
+
     private func runRemoteSync(links: [String], token: String) async {
         syncRunKeys = []; announcedSyncRun = false
-        await runSyncOperation(started: L10n.tr("正在同步设计…", "Syncing designs…"), detail: L10n.tr("读取设计目录，随后按页面同步完整内容。", "Reading the design directory, then syncing full content by page."),
-            cancelled: L10n.tr("导入已取消", "Import cancelled"), cancellationInfo: L10n.tr("已取消。已完成的文件、原有设计和开发进度均已保留，可重新导入。", "Cancelled. Completed files, existing designs and progress are retained. You can import again."),
+        await runContentSync(links: links) { link, operationID in
+            try await self.importRemote(link: link, token: token, operationID: operationID)
+        }
+    }
+
+    private func runContentSync(links: [String], load: @escaping @MainActor (String, UUID) async throws -> SyncRunSummary) async {
+        await runSyncOperation(kind: .syncing, started: L10n.tr("正在同步设计…", "Syncing designs…"), detail: L10n.tr("读取设计目录，随后按页面同步完整内容。", "Reading the design directory, then syncing full content by page."),
+            cancelled: L10n.tr("同步已取消", "Sync cancelled"), cancellationInfo: L10n.tr("已取消。已完成的文件、原有设计和开发进度均已保留，可继续同步。", "Cancelled. Completed files, existing designs and progress are retained. You can resume sync."),
             failure: L10n.tr("同步未完成，已有数据已保留", "Sync did not finish; existing data is retained")) { operationID in
+                var summary = SyncRunSummary()
                 for link in links {
                     try Task.checkCancellation()
-                    try await self.importRemote(link: link, token: token, operationID: operationID)
+                    do { summary.merge(try await load(link, operationID)) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch {
+                        // A source that failed before returning its summary still counts as attempted.
+                        if let location = try? FigmaLocation.parse(link), case .file(let key) = location { summary.requested.insert(key) }
+                        else if !link.contains("://") { summary.requested.insert(link) }
+                        summary.failures.append(error.localizedDescription)
+                        if let apiError = error as? FigmaAPIError, [.rateLimited, .unauthorized, .forbidden].contains(apiError.kind) { break }
+                    }
+                    if summary.shouldStop { break }
                 }
+                // The receipt describes the entire active scope, not just the last imported link.
+                // Importing a new source may add keys during this operation; those final keys
+                // are valid only when every active source was actually verified in this run.
+                let finalScopes = self.activeSyncScopes
+                summary.requested.formUnion(finalScopes.keys)
+                summary.completed = Set(summary.completed.filter { key in
+                    guard let scope = finalScopes[key], let snapshot = self.state.snapshots[key] else { return false }
+                    return snapshot.isCompleteForScope && snapshot.canRestrict(to: scope) && self.state.incompleteSnapshots[key] == nil
+                })
+                if !summary.requested.isSubset(of: summary.completed) { summary.hasPartial = summary.hasPartial || !summary.completed.isEmpty }
+                return self.publishSyncSummary(summary)
             }
     }
 
-    private func runSyncOperation(started: String, detail: String, cancelled: String, cancellationInfo: String,
-                                  failure: String, operation: @escaping @MainActor (UUID) async throws -> Void) async {
+    private func runSyncOperation(kind: DesignSyncOperation, started: String, detail: String, cancelled: String, cancellationInfo: String,
+                                  failure: String, operation: @escaping @MainActor (UUID) async throws -> DesignSyncOutcome) async {
         isBusy = true
         errorMessage = nil
         infoMessage = nil
         activityText = started
         syncStartedAt = Date()
+        activeSyncOperation = kind
+        let scopeIdentity = syncScopeIdentity
+        let generation = workspaceGeneration
         syncCancelling = false
         syncDetail = detail
         syncDownloadBytes = nil; syncDownloadTotal = nil
         syncCompletedBatches = 0; syncTotalBatches = nil; syncActiveNames = []
         let operationID = UUID()
         syncOperationID = operationID
-        let task = Task { [weak self] in
-            guard let self else { return }
+        let task = Task { [weak self] () -> DesignSyncOutcome in
+            guard let self else { return .cancelled }
             do {
                 try Task.checkCancellation()
-                try await operation(operationID)
+                let outcome = try await operation(operationID)
                 try Task.checkCancellation()
+                return outcome
             } catch is CancellationError {
                 self.errorMessage = nil
                 self.activityText = cancelled
                 self.infoMessage = cancellationInfo
+                return .cancelled
             } catch {
                 self.errorMessage = "\(failure)：\(error.localizedDescription)"
                 self.activityText = failure
+                return .failed
             }
         }
         syncTask = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         guard syncOperationID == operationID else { return }
         syncTask = nil
         syncOperationID = nil
         syncTransferID = nil
         receivingDesign = false
         syncStartedAt = nil
+        activeSyncOperation = nil
         syncCancelling = false
         syncDownloadBytes = nil; syncDownloadTotal = nil
+        let finalScopeIdentity = syncScopeIdentity
+        if generation == workspaceGeneration, kind == .syncing || scopeIdentity == finalScopeIdentity {
+            let previous = settings.syncRecord
+            var record = syncStatusRecord
+            record.scopeIdentity = finalScopeIdentity; record.lastOperation = kind
+            record.lastOutcome = outcome; record.finishedAt = Date()
+            if outcome == .succeeded {
+                record.lastCheckedAt = record.finishedAt
+                if kind == .syncing { record.lastSyncedAt = record.finishedAt }
+            }
+            settings.syncRecord = record
+            if !saveSettings() { settings.syncRecord = previous }
+            objectWillChange.send()
+        }
         isBusy = false
         syncTotalBatches = nil; syncActiveNames = []
         refreshSyncCheckpoints()
@@ -1878,7 +2016,16 @@ final class AppModel: ObservableObject {
 
     func refreshSyncCheckpoints() {
         pendingSyncCheckpoints = ((try? SyncCheckpointStore(downloadDirectory: directory.appendingPathComponent("FigmaDownloads")).pending()) ?? [])
-            .filter { settings.focusScopes[$0.fileKey]?.isEmpty != true }
+            .filter { checkpoint in
+                guard settings.focusScopes[checkpoint.fileKey]?.isEmpty != true else { return false }
+                guard let snapshot = state.snapshots[checkpoint.fileKey], snapshot.isCompleteForScope,
+                      !checkpoint.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      snapshot.version == checkpoint.version else { return true }
+                let activeScope = settings.focusScopes[checkpoint.fileKey] ?? snapshot.focusScope
+                // An interrupted wider load remains resumable on disk, but it is not a
+                // pending obligation after returning to an already complete same-version scope.
+                return !snapshot.canRestrict(to: activeScope)
+            }
     }
 
     private func showTransfer(_ transfer: FigmaRequestProgress) {
@@ -1895,7 +2042,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func importRemote(link: String, token: String, operationID: UUID) async throws {
+    private func importRemote(link: String, token: String, operationID: UUID) async throws -> SyncRunSummary {
         let location = try FigmaLocation.parse(link)
         activityText = L10n.tr("读取 Figma 来源目录…", "Reading Figma source directory…")
         let discovered = try await api.files(in: location, token: token)
@@ -1906,11 +2053,12 @@ final class AppModel: ObservableObject {
         }
         let concurrency = min(8, max(1, requestSettings.concurrency))
         if files.isEmpty && !discovered.isEmpty {
-            activityText = L10n.tr("当前来源无需读取", "No reading needed for this source"); infoMessage = L10n.tr("未选择的文件不会自动加载，可从「管理加载范围」调整。", "Unselected files will not load automatically. Change this in Manage loading scope."); return
+            return SyncRunSummary()
         }
-        guard !files.isEmpty else { infoMessage = L10n.tr("此来源当前没有可读取文件。没有删除已有快照。", "This source currently has no accessible files. Existing snapshots were not deleted."); return }
-        var failures: [String] = []
-        var completed = 0
+        guard !files.isEmpty else {
+            return SyncRunSummary(failures: [L10n.tr("此来源当前没有可读取文件，已有快照保留。", "This source has no accessible files. Existing snapshots are retained.")])
+        }
+        var summary = SyncRunSummary(requested: Set(files.map(\.key)))
         for (index, file) in files.enumerated() {
             try Task.checkCancellation()
             let scope = settings.focusScopes[file.key] ?? state.snapshots[file.key]?.focusScope ?? .all
@@ -1922,16 +2070,16 @@ final class AppModel: ObservableObject {
             let transferID = UUID()
             syncTransferID = transferID
             do {
-                if let previous = state.snapshots[file.key], previous.isCompleteForScope, previous.focusScope == scope {
+                if let previous = state.snapshots[file.key], previous.isCompleteForScope, state.incompleteSnapshots[file.key] == nil, previous.focusScope == scope {
                     activityText = L10n.tr("\(prefix) · 检查设计版本…", "\(prefix) · Checking design version…")
                     do {
                         let metadata = try await api.fetchMetadata(key: file.key, token: token)
-                        if let version = metadata.version, version == previous.version {
-                            receivingDesign = false; completed += 1; syncRunKeys.insert(file.key)
+                        if let version = metadata.version, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, version == previous.version {
+                            receivingDesign = false; summary.completed.insert(file.key); syncRunKeys.insert(file.key)
                             settings.remoteVersions.removeValue(forKey: file.key); saveSettings()
                             continue
                         }
-                        if let version = metadata.version, version != previous.version {
+                        if let version = metadata.version, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, version != previous.version {
                             settings.remoteVersions[file.key] = version; saveSettings()
                             // A file-wide version can change outside this project's focus.
                             // Keep a pending indicator; alert strongly only after scoped diff.
@@ -2011,30 +2159,53 @@ final class AppModel: ObservableObject {
                 activityText = L10n.tr("\(prefix) · 保存 \(snapshot.pages.count) 个页面…", "\(prefix) · Saving \(snapshot.pages.count) pages…")
                 try await commit(snapshot)
                 syncRunKeys.insert(file.key)
-                if snapshot.isCompleteForScope { completed += 1; settings.remoteVersions.removeValue(forKey: file.key); saveSettings() }
-                else { failures.append(L10n.tr("\(snapshot.name)：已保留部分读取，但缺少完整版本证据，未计为完整同步。", "\(snapshot.name): partial results are retained, but complete version evidence is missing. Not counted as a complete sync.")) }
+                if state.snapshots[file.key]?.isCompleteForScope == true && state.incompleteSnapshots[file.key] == nil {
+                    summary.completed.insert(file.key); settings.remoteVersions.removeValue(forKey: file.key); saveSettings()
+                } else {
+                    summary.hasPartial = true
+                    summary.failures.append(L10n.tr("\(snapshot.name)：已保留部分读取，但缺少完整版本证据，未计为完整同步。", "\(snapshot.name): partial results are retained, but complete version evidence is missing. Not counted as a complete sync."))
+                }
             } catch {
                 syncParsingID = nil
                 receivingDesign = false
-                failures.append("\(file.name)：\(error.localizedDescription)")
+                summary.failures.append("\(file.name)：\(error.localizedDescription)")
                 if error is CancellationError { throw error }
-                if let apiError = error as? FigmaAPIError, [.rateLimited, .unauthorized, .forbidden].contains(apiError.kind) { throw error }
+                if let apiError = error as? FigmaAPIError, [.rateLimited, .unauthorized, .forbidden].contains(apiError.kind) { summary.shouldStop = true; break }
             }
         }
-        activityText = failures.isEmpty ? L10n.tr("同步完成 · \(completed) 个文件", "Sync complete · \(completed) files") : L10n.tr("同步未全部完成 · \(completed)/\(files.count) 个文件", "Sync incomplete · \(completed)/\(files.count) files")
-        infoMessage = failures.isEmpty ? L10n.tr("所选范围已是最新。未变版本复用本机数据；首次读取建立基线，后续同步才生成近期改动。", "The selected scope is up to date. Unchanged versions reuse local data. The first import establishes a baseline; later syncs record changes.") : L10n.tr("读取失败的文件保留上次快照，可重试导入；同版本已完成批次会复用。", "Failed files retain their previous snapshots. Retry import to reuse completed batches from the same version.")
-        if !failures.isEmpty { errorMessage = failures.prefix(12).joined(separator: "\n") }
+        return summary
     }
 
-    func syncNow() async {
+    func syncNow(allowAuthorizationPrompt: Bool = true) async {
         guard !isBusy, !storageFailure else { return }
         do {
-            guard let token = try tokenForSync() else { connectionPresented = true; return }
+            guard let token = try tokenForSync(allowAuthorizationPrompt: allowAuthorizationPrompt) else {
+                if allowAuthorizationPrompt { connectionPresented = true }; return
+            }
             var seen = Set<String>()
             let links = (settings.sourceLinks + sources.map { "https://www.figma.com/design/\($0.fileKey)/" }).filter { seen.insert($0).inserted }
-            guard !links.isEmpty else { importPresented = true; return }
+            guard !links.isEmpty else { if allowAuthorizationPrompt { importPresented = true }; return }
             await runRemoteSync(links: links, token: token)
         } catch { errorMessage = error.localizedDescription; activityText = L10n.tr("同步未完成，缓存和开发进度已保留", "Sync did not finish; cache and development progress are retained") }
+    }
+
+    /// Offline fixture seam: uses the production lifecycle, aggregation and atomic commit.
+    /// Never accepts a loader outside an explicitly isolated offline test workspace.
+    func syncNow(scopes requestedScopes: [String: FileFocusScope]? = nil,
+                 using fetchSnapshot: @escaping @Sendable (String, FileFocusScope) async throws -> FileSnapshot) async {
+        guard offlineTest, !isBusy, !storageFailure else { return }
+        let scopes = (requestedScopes ?? activeSyncScopes).filter { !$0.value.isEmpty }
+        guard !scopes.isEmpty else { return }
+        await runContentSync(links: scopes.keys.sorted()) { key, _ in
+            let snapshot = try await fetchSnapshot(key, scopes[key]!)
+            try Task.checkCancellation()
+            guard snapshot.fileKey == key else { throw WorkbenchCoreError.invalidImport("Fixture source identity does not match") }
+            try await self.commit(snapshot)
+            let complete = self.state.snapshots[key]?.isCompleteForScope == true && self.state.incompleteSnapshots[key] == nil
+            if complete { self.settings.remoteVersions.removeValue(forKey: key); self.saveSettings() }
+            return SyncRunSummary(requested: [key], completed: complete ? [key] : [],
+                failures: complete ? [] : ["Incomplete fixture source"], hasPartial: !complete)
+        }
     }
 
     private func commit(_ snapshot: FileSnapshot) async throws {
@@ -2970,14 +3141,27 @@ final class AppModel: ObservableObject {
     }
 
     private func configureTimer() {
-        timer?.invalidate(); timer = nil
-        guard automaticSync, !offlineTest, !storageFailure else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(requestSettings.syncIntervalMinutes * 60), repeats: true) { [weak self] _ in
+        timer?.invalidate(); timer = nil; nextAutomaticSyncAt = nil
+        automaticTimerGeneration = UUID()
+        let timerGeneration = automaticTimerGeneration
+        guard automaticSync, requestSettings.backgroundMode != .manual, !offlineTest, !storageFailure else { return }
+        let interval = TimeInterval(requestSettings.syncIntervalMinutes * 60)
+        nextAutomaticSyncAt = Date().addingTimeInterval(interval)
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.hasCredential, !self.isBusy else { return }
-                if self.requestSettings.backgroundMode == .checkOnly { await self.checkRemoteUpdates() }
-                else { await self.syncNow() }
+                guard let self, self.automaticTimerGeneration == timerGeneration,
+                      self.automaticSync, self.requestSettings.backgroundMode != .manual else { return }
+                self.nextAutomaticSyncAt = Date().addingTimeInterval(interval)
+                await self.performAutomaticSync()
             }
         }
+    }
+
+    /// Background work never opens authorization/import panels or bypasses request preferences.
+    func performAutomaticSync() async {
+        guard automaticSync, requestSettings.backgroundMode != .manual, !offlineTest, !storageFailure,
+              hasCredential, !credentialNeedsUnlock, !isBusy, hasDesignSyncSources else { return }
+        if requestSettings.backgroundMode == .checkOnly { await checkRemoteUpdates(allowAuthorizationPrompt: false) }
+        else { await syncNow(allowAuthorizationPrompt: false) }
     }
 }

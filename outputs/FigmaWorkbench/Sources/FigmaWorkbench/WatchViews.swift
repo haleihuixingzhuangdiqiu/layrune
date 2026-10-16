@@ -52,6 +52,8 @@ struct WatchManagementView: View {
                 Spacer()
                 Button(L10n.tr("全部标为已读", "Mark all read"), action: watch.markAllRead).disabled(watch.state.unreadCount == 0)
             }
+            Text(L10n.tr("这里的变更已保存在本机，可直接查看；已读只清除提醒，分区复核需单独完成。", "These changes are saved locally and ready to review. Marking them read clears reminders only; section review is separate."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if watch.state.notices.isEmpty {
                 ContentUnavailableView(L10n.tr("还没有订阅更新", "No subscription updates yet"), systemImage: "bell",
                     description: Text(L10n.tr("订阅分区或页面后，后续同步发现变化会在这里保留记录。", "Subscribe to sections or pages. Changes found by subsequent syncs will remain here.")))
@@ -216,6 +218,8 @@ struct WatchMenuBarView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack { Text("Layrune").font(.headline); Spacer(); Text(L10n.tr("\(watch.state.unreadCount) 条未读", "\(watch.state.unreadCount) unread")).foregroundStyle(.secondary) }
             Text(model.currentProjectName).font(.callout).foregroundStyle(.secondary)
+            DesignSyncStatusButton()
+            Text(model.requestSettings.backgroundMode.clearTitle).font(.caption).foregroundStyle(.secondary)
             if model.isBusy { ProgressView(model.activityText).controlSize(.small) }
             ForEach(Array(watch.state.notices.filter(\.isUnread).reversed().prefix(4))) { notice in
                 Button { reveal(); watch.managerPresented = true } label: {
@@ -229,7 +233,7 @@ struct WatchMenuBarView: View {
             Button(L10n.tr("打开 Layrune", "Open Layrune"), action: reveal)
             Button(L10n.tr("更新与通知…", "Updates & notifications…")) { reveal(); watch.managerPresented = true }
                 .help(L10n.tr("查看更新、管理订阅与通知，或恢复隐藏分区", "View updates, manage subscriptions and notifications, or restore hidden sections"))
-            Button(L10n.tr("同步当前项目", "Sync current project")) { Task { await model.syncNow() } }.disabled(model.isBusy || model.sources.isEmpty)
+            Button(L10n.tr("同步当前项目", "Sync current project")) { Task { await model.syncNow() } }.disabled(model.isBusy || !model.hasDesignSyncSources)
             Button(L10n.tr("暂停提醒 1 小时", "Pause notifications for 1 hour"), action: watch.snoozeHour)
             Divider()
             Text(L10n.tr("关窗口继续运行 · 退出后停止同步", "Runs with the window closed · Quitting stops sync")).font(.caption).foregroundStyle(.secondary)

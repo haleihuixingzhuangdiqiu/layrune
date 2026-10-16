@@ -33,13 +33,6 @@ struct WorkbenchView: View {
                         contentHeader
                         visibilityFeedback
                         designUpdateBanner
-                        if !model.pendingSyncCheckpoints.isEmpty {
-                            HStack {
-                                Label(L10n.tr("有未完成的同步，已下载批次已保留", "Sync is incomplete. Completed batches are saved."), systemImage: "arrow.clockwise.circle")
-                                Spacer()
-                                Button(L10n.tr("继续同步", "Resume sync")) { Task { await model.syncNow() } }.disabled(model.isBusy)
-                            }.font(.callout).padding(14).background(Color.orange.opacity(0.08))
-                        }
                         Divider()
                         if model.showChanges { changesContent }
                         else if model.filter == .unclassified { looseSourceContent }
@@ -69,7 +62,7 @@ struct WorkbenchView: View {
                         .help(L10n.tr("粘贴一个完整 Figma 文件或项目链接", "Paste a complete Figma file or project URL"))
                     Button { Task { await model.syncNow() } } label: { Label(L10n.tr("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath") }
                         .labelStyle(.titleAndIcon)
-                        .disabled(model.isBusy || model.sources.isEmpty)
+                        .disabled(model.isBusy || !model.hasDesignSyncSources)
                         .keyboardShortcut("r", modifiers: .command)
                         .help(L10n.tr("更新已导入的设计，保留你的进度和备注", "Update imported designs while preserving progress and notes"))
                     Menu {
@@ -81,7 +74,12 @@ struct WorkbenchView: View {
                         }
                     } label: { Label("AI", systemImage: "sparkles") }.help(L10n.tr("整理资料或自由聊天", "Organize material or chat"))
                     Menu {
-                        Toggle(L10n.tr("应用打开时\(model.automaticSyncDescription)", "While the app is open: \(model.automaticSyncDescription)"), isOn: $model.automaticSync)
+                        Picker(L10n.tr("同步方式", "Sync mode"), selection: Binding(
+                            get: { model.requestSettings.backgroundMode },
+                            set: { model.requestSettings.backgroundMode = $0; model.saveRequestSettings() }
+                        )) {
+                            ForEach(FigmaBackgroundMode.allCases) { Text($0.clearTitle).tag($0) }
+                        }.disabled(model.isBusy)
                         if model.sectionBatchUndoAvailable {
                             Button(L10n.tr("撤销上次分区操作", "Undo last section operation")) { model.undoSectionBatch() }
                                 .disabled(model.isBusy)
@@ -412,48 +410,64 @@ struct WorkbenchView: View {
     }
 
     @ViewBuilder private var designUpdateBanner: some View {
-        if model.pendingRemoteUpdateCount > 0 {
-            HStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title2)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.tr("\(model.pendingRemoteUpdateCount) 个文件有新版本，内容尚未同步完成", "\(model.pendingRemoteUpdateCount) files have new versions. Content is not fully synced.")).font(.system(size: 14, weight: .bold))
-                    Text(L10n.tr("当前显示的是已有快照。同步完成后才能确认具体设计改动。", "Showing cached snapshots. Complete sync to identify design changes.")).font(.system(size: 12)).foregroundStyle(.secondary)
+        let status = model.designSyncPresentation
+        let localChanges = model.unreadChangeCount > 0 || model.reviewPendingCount > 0
+        let showTransport = status.needsAttention || (model.activeSyncOperation != nil && (localChanges || model.pendingRemoteUpdateCount > 0))
+        if showTransport || localChanges {
+            VStack(alignment: .leading, spacing: 14) {
+                if showTransport {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { syncTransportSummary; Spacer(minLength: 10); syncTransportAction }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 12) { syncTransportSummary; syncTransportAction }
+                    }
                 }
-                Spacer()
-                Button(L10n.tr("继续同步", "Resume sync")) { Task { await model.syncNow() } }.disabled(model.isBusy)
-            }.padding(16).background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange, lineWidth: 2))
-                .padding(.horizontal, 26).padding(.bottom, 18)
-        }
-        if model.unreadChangeCount > 0 || model.reviewPendingCount > 0 {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { designUpdateSummary; Spacer(minLength: 10); designUpdateActions }
-                    .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 14) { designUpdateSummary; designUpdateActions }
+                if showTransport && localChanges { Divider() }
+                if localChanges {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { designUpdateSummary; Spacer(minLength: 10); designUpdateActions }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 12) { designUpdateSummary; designUpdateActions }
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(model.preferences.strongDesignAlerts ? 0.8 : 0.25), lineWidth: model.preferences.strongDesignAlerts ? 2 : 1))
             .padding(.horizontal, 26).padding(.bottom, 18)
         }
     }
 
+    private var syncTransportSummary: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: model.designSyncPresentation.symbol).font(.system(size: 20)).foregroundStyle(.orange)
+                .frame(width: 38, height: 38)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(model.designSyncPresentation.title).font(.system(size: 14, weight: .semibold))
+                Text(model.designSyncPresentation.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    @ViewBuilder private var syncTransportAction: some View {
+        if model.designSyncPresentation.action != .none {
+            Button(model.designSyncPresentation.actionTitle, action: model.performSyncPresentationAction)
+                .buttonStyle(FigmanPrimaryButtonStyle()).disabled(model.isBusy).fixedSize()
+        } else { ProgressView().controlSize(.small).accessibilityLabel(model.designSyncPresentation.title) }
+    }
+
     private var designUpdateSummary: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: "arrow.triangle.branch")
+            Image(systemName: "checkmark.circle")
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Color.black).frame(width: 38, height: 38)
                 .background(Color.orange, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 5) {
-                if model.unreadChangeCount > 0 {
-                    Text(L10n.tr("检测到 \(model.unreadChangeCount) 条设计更新", "\(model.unreadChangeCount) design updates detected")).font(.system(size: 14, weight: .semibold))
-                    Text(L10n.tr("\(model.reviewPendingCount) 个分区待复核", "\(model.reviewPendingCount) sections need review")).font(.system(size: 12)).foregroundStyle(.secondary)
-                } else {
-                    Text(L10n.tr("\(model.reviewPendingCount) 个分区设计已更新，待复核", "\(model.reviewPendingCount) updated sections need review")).font(.system(size: 14, weight: .semibold))
-                    Text(L10n.tr("原有进度保留，请确认变化是否影响当前实现。", "Progress is preserved. Check how changes affect your implementation."))
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
+                Text(model.unreadChangeCount > 0
+                     ? L10n.tr("\(model.unreadChangeCount) 条变更已保存到本机", "\(model.unreadChangeCount) changes are saved locally")
+                     : L10n.tr("本地设计已更新 · \(model.reviewPendingCount) 个分区待复核", "Saved designs updated · \(model.reviewPendingCount) sections need review"))
+                    .font(.system(size: 14, weight: .semibold))
+                Text(L10n.tr("直接查看即可，无需为这批变更再次同步。\(model.reviewPendingCount) 个分区待复核。", "Review directly; this batch needs no further sync. \(model.reviewPendingCount) sections need review."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -461,7 +475,7 @@ struct WorkbenchView: View {
     private var designUpdateActions: some View {
         HStack(spacing: 12) {
             if model.unreadChangeCount > 0 {
-                Button(L10n.tr("查看更新", "View updates"), action: model.showDesignUpdates).buttonStyle(FigmanPrimaryButtonStyle())
+                Button(L10n.tr("查看变更", "Review changes"), action: model.showDesignUpdates).buttonStyle(FigmanPrimaryButtonStyle())
                 Button(L10n.tr("本批已阅", "Mark updates read"), action: model.markChangesRead)
                     .buttonStyle(.bordered).foregroundStyle(Color.primary).fixedSize()
                     .disabled(model.isBusy)
@@ -844,7 +858,7 @@ struct WorkbenchView: View {
                         .fixedSize()
                 }
                 Spacer(minLength: 12)
-                if model.automaticSync && !busy { Label(L10n.tr("\(model.automaticSyncDescription) · 仅应用运行时", "\(model.automaticSyncDescription) · While the app is running"), systemImage: "clock").foregroundStyle(.secondary) }
+                DesignSyncStatusButton().frame(maxWidth: 245, alignment: .trailing).layoutPriority(1)
             }.font(.system(size: 12)).padding(.horizontal, 18).padding(.vertical, 10).background(.bar)
         }
     }
