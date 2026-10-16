@@ -401,7 +401,7 @@ struct SectionBoardView: View {
                 Text(L10n.tr("未归档分区", "Unfiled sections")).font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.top, 8)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: layout.gap), count: layout.effectiveColumns), alignment: .leading, spacing: 20) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: layout.gap, alignment: .top), count: layout.effectiveColumns), alignment: .leading, spacing: 20) {
                 ForEach(modules) { module in
                     card(module, compact: false, target: target, previewHeight: layout.previewHeight,
                          contextModules: selectedIDs.contains(module.id) ? chosen : [module],
@@ -715,7 +715,7 @@ struct SectionBoardView: View {
             .shadow(color: .black.opacity(0.22), radius: 16, y: 8).opacity(0.94).accessibilityHidden(true)
     }
     private func dragPreview(_ drag: SectionBoardDrag, target: SectionBoardDropTarget?) -> some View {
-        SectionCard(module: drag.module, compact: presentation == .board, onOpen: { _ in }, detailInteractionDisabled: true, previewHeight: drag.previewHeight,
+        SectionCard(module: drag.module, compact: presentation == .board, presentation: presentation, onOpen: { _ in }, detailInteractionDisabled: true, previewHeight: drag.previewHeight,
             selected: false, previewOnly: true)
             .overlay(alignment: .topTrailing) {
                 if drag.ids.count > 1 {
@@ -786,7 +786,10 @@ struct SectionCard: View {
                 HStack(alignment: .top, spacing: 8) {
                     Button { onOpen(module) } label: {
                         Text(model.displayTitle(for: module)).font(.system(size: compact ? 14 : 16, weight: .semibold))
-                            .foregroundStyle(.primary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(.primary).lineLimit(2, reservesSpace: !compact)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: compact ? nil : 44, alignment: .topLeading)
+                            .help(model.displayTitle(for: module))
                     }
                     .buttonStyle(.plain).overlay { pointerSurface() }
                     Button { model.toggleStar(module) } label: {
@@ -803,13 +806,16 @@ struct SectionCard: View {
                 HStack(spacing: 13) {
                     Label(L10n.tr("\(group?.screens.count ?? 0) 子页面", "\(group?.screens.count ?? 0) screens"), systemImage: "rectangle.on.rectangle")
                     Label(L10n.tr("\(group?.annotations.count ?? 0) 说明", "\(group?.annotations.count ?? 0) notes"), systemImage: "text.bubble")
-                }.font(FigmanStyle.detailFont).foregroundStyle(.secondary)
-                if model.platformProgress(for: module).needsReview {
-                    Label(L10n.tr("设计已更新 · 待复核", "Design updated · Review needed"), systemImage: "arrow.triangle.branch")
-                        .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange)
+                }.font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(1)
+                if !compact || model.platformProgress(for: module).needsReview {
+                    // Keep overview rows stable when a design update arrives or is acknowledged.
+                    Label(L10n.tr("设计已更新 · 待复核", "Updated · Review needed"), systemImage: "arrow.triangle.branch")
+                        .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
                         .padding(.horizontal, 9).padding(.vertical, 6).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                        .opacity(model.platformProgress(for: module).needsReview ? 1 : 0)
+                        .accessibilityHidden(!model.platformProgress(for: module).needsReview)
                 }
-                PlatformTagChips(module: module, editable: false)
+                PlatformTagChips(module: module, editable: false, singleLine: !compact)
                 HStack {
                     Image(systemName: "line.3.horizontal").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
                         .frame(width: 30, height: 28).background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
@@ -818,10 +824,13 @@ struct SectionCard: View {
                         .accessibilityLabel(L10n.tr("拖动分区 \(module.name)", "Drag section \(module.name)"))
                     if childCount > 0 {
                         Button { model.enterSection(module) } label: {
-                            Label(L10n.tr("进入 \(childCount) 个子分区", "Open \(childCount) subsections"), systemImage: "folder.fill").font(FigmanStyle.detailFont.weight(.semibold))
+                            Label(L10n.tr("\(childCount) 个子分区", "\(childCount) subsections"), systemImage: "folder.fill")
+                                .font(FigmanStyle.detailFont.weight(.semibold)).lineLimit(1)
                         }.buttonStyle(.link).disabled(detailInteractionDisabled || selectionMode || previewOnly)
+                            .help(L10n.tr("进入 \(childCount) 个子分区", "Open \(childCount) subsections"))
+                            .accessibilityLabel(L10n.tr("进入 \(childCount) 个子分区", "Open \(childCount) subsections"))
                     } else if module.isHidden {
-                        Label(L10n.tr("隐藏来源", "Hidden in source"), systemImage: "eye.slash").font(FigmanStyle.detailFont).foregroundStyle(.secondary)
+                        Label(L10n.tr("隐藏来源", "Hidden in source"), systemImage: "eye.slash").font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
                     Menu { contextActions } label: { Image(systemName: "ellipsis").frame(width: 25, height: 22) }
@@ -969,6 +978,7 @@ struct PlatformTagChips: View {
     @EnvironmentObject var model: AppModel
     let module: ModuleRecord
     let editable: Bool
+    var singleLine = false
     var body: some View {
         let tags = model.platformTags(for: module)
         ViewThatFits(in: .horizontal) {
@@ -976,13 +986,15 @@ struct PlatformTagChips: View {
                 ForEach(tags, id: \.self) { tag in tagChip(tag) }
                 if tags.isEmpty { Text(L10n.tr("未标记平台", "No platform tag")).font(FigmanStyle.detailFont).foregroundStyle(.secondary) }
                 if editable { tagMenu }
-            }
+            }.fixedSize(horizontal: singleLine, vertical: false)
             HStack {
                 Text(tags.map(platformTitle).joined(separator: " · "))
-                    .font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(2)
+                    .font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(singleLine ? 1 : 2)
                 if editable { tagMenu }
             }
         }
+        .frame(height: singleLine ? 24 : nil, alignment: .leading)
+        .help(tags.isEmpty ? L10n.tr("未标记平台", "No platform tag") : tags.map(platformTitle).joined(separator: " · "))
     }
     private func tagChip(_ tag: String) -> some View {
         Text(platformTitle(tag)).font(FigmanStyle.detailFont.weight(.medium)).foregroundStyle(.secondary)
