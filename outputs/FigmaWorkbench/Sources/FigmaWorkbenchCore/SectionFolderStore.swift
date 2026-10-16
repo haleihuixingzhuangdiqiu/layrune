@@ -39,7 +39,7 @@ public struct SectionFolder: Identifiable, Codable, Equatable, Sendable {
 }
 
 public enum SectionFolderStoreError: LocalizedError, Equatable {
-    case invalidTitle, duplicateTitle, invalidSection, missingFolder, damagedIndex, unsafePath
+    case invalidTitle, duplicateTitle, invalidSection, missingFolder, damagedIndex, unsafePath, staleUndo
     public var errorDescription: String? {
         switch self {
         case .invalidTitle: return L10n.tr("文件夹名称不能为空，最多 200 个字符，且不能包含控制字符。", "Enter a folder name of 1–200 characters without control characters.")
@@ -48,8 +48,35 @@ public enum SectionFolderStoreError: LocalizedError, Equatable {
         case .missingFolder: return L10n.tr("文件夹已解散或不在当前项目中。", "This folder was dissolved or is not in this project.")
         case .damagedIndex: return L10n.tr("文件夹索引损坏，原文件已保留，请从项目备份恢复。", "The folder index is damaged. Original files are preserved; restore a project backup.")
         case .unsafePath: return L10n.tr("文件夹资料路径异常或包含符号链接，已停止操作。", "The folder metadata path is unsafe or contains symbolic links. The operation stopped.")
+        case .staleUndo: return L10n.tr("这些文件夹已发生后续更改，无法安全撤销。现有资料已保留。", "These folders changed after this operation. Undo was stopped to preserve current data.")
         }
     }
+}
+
+/// An in-memory, project-bound delta. It cannot replace a saved folder snapshot.
+public struct SectionFolderBatchUndo: Sendable {
+    fileprivate struct StatusChange: Sendable {
+        let id: String
+        let before: WorkStatus
+        let after: WorkStatus
+        let revision: UUID
+    }
+    fileprivate struct OrderChange: Sendable {
+        let movedIDs: Set<String>
+        let before: [String]
+        let after: [String]
+        let revision: UUID
+    }
+    fileprivate let projectPath: String
+    fileprivate let statuses: [StatusChange]
+    fileprivate let order: OrderChange?
+}
+
+public struct SectionFolderBatchResult: Sendable {
+    /// All active folders in persisted order, including folders outside a UI filter.
+    public let folders: [SectionFolder]
+    /// Nil when the operation did not change any field or position.
+    public let undo: SectionFolderBatchUndo?
 }
 
 /// Transactions write one index atomically. Unknown/unloaded section IDs are retained verbatim.
@@ -57,6 +84,12 @@ public final class SectionFolderStore {
     public let directory: URL
     private let fm = FileManager.default
     private static let lock = NSRecursiveLock()
+    // Protected by lock. Undo tokens live in this process, so revisions need not
+    // change the on-disk format. Field revisions catch same-process ABA edits
+    // without rejecting unrelated later title or membership changes.
+    private static var statusRevisions: [String: [String: UUID]] = [:]
+    private static var orderRevisions: [String: UUID] = [:]
+    private var projectPath: String { directory.resolvingSymlinksInPath().path }
     private var organization: URL { directory.appendingPathComponent("organization", isDirectory: true) }
     private var index: URL { organization.appendingPathComponent("folders.json") }
 
@@ -124,9 +157,118 @@ public final class SectionFolderStore {
                 items[position].status = status
                 items[position].updatedAt = max(currentDate(), items[position].updatedAt)
                 try save(items)
+                Self.statusRevisions[projectPath, default: [:]][id] = UUID()
             }
             return items[position]
         }
+    }
+
+    /// Validates the entire selection before writing. Only changed statuses are
+    /// included in undo; unchanged selected folders are not owned by this edit.
+    @discardableResult
+    public func setStatus(ids: [String], status: WorkStatus) throws -> SectionFolderBatchResult {
+        try synchronized {
+            try prepare(create: false)
+            var items = try readItems()
+            let selected = try activeSelection(ids, in: items)
+            var changes: [SectionFolderBatchUndo.StatusChange] = []
+            let now = currentDate()
+            for position in items.indices where selected.contains(items[position].id) && items[position].status != status {
+                changes.append(.init(id: items[position].id, before: items[position].status, after: status, revision: UUID()))
+                items[position].status = status
+                items[position].updatedAt = max(now, items[position].updatedAt)
+            }
+            guard !changes.isEmpty else { return batchResult(items) }
+            try save(items)
+            let scope = projectPath
+            for change in changes { Self.statusRevisions[scope, default: [:]][change.id] = change.revision }
+            let undo = SectionFolderBatchUndo(projectPath: scope, statuses: changes, order: nil)
+            return batchResult(items, undo: undo)
+        }
+    }
+
+    /// Moves the selected active folders as a stable block in their saved order.
+    /// Unselected and dissolved records retain their relative order and fields.
+    /// A nil anchor moves to the end; dropping onto the selected block is a no-op.
+    @discardableResult
+    public func reorder(ids: [String], beforeID: String?) throws -> SectionFolderBatchResult {
+        try synchronized {
+            try prepare(create: false)
+            let items = try readItems()
+            let selected = try activeSelection(ids, in: items)
+            if let beforeID { _ = try activeSelection([beforeID], in: items) }
+            guard !selected.isEmpty, beforeID.map({ !selected.contains($0) }) ?? true else {
+                return batchResult(items)
+            }
+            let moving = items.filter { selected.contains($0.id) }
+            var reordered = items.filter { !selected.contains($0.id) }
+            let destination = beforeID.flatMap { anchor in reordered.firstIndex { $0.id == anchor } } ?? reordered.endIndex
+            reordered.insert(contentsOf: moving, at: destination)
+            let before = items.map(\.id), after = reordered.map(\.id)
+            guard before != after else { return batchResult(items) }
+            try save(reordered)
+            let revision = UUID(), scope = projectPath
+            Self.orderRevisions[scope] = revision
+            let undo = SectionFolderBatchUndo(projectPath: scope, statuses: [],
+                order: .init(movedIDs: selected, before: before, after: after, revision: revision))
+            return batchResult(reordered, undo: undo)
+        }
+    }
+
+    /// Restores only this operation's status fields or sequence. Later unrelated
+    /// metadata survives; project mismatch, removed targets, or conflicting
+    /// edits reject the entire undo before any write.
+    @discardableResult
+    public func undo(_ token: SectionFolderBatchUndo) throws -> [SectionFolder] {
+        try synchronized {
+            try prepare(create: false)
+            let scope = projectPath
+            guard token.projectPath == scope else { throw SectionFolderStoreError.staleUndo }
+            var items = try readItems()
+            let positions = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+            for change in token.statuses {
+                guard let position = positions[change.id], items[position].removedAt == nil,
+                      items[position].status == change.after,
+                      Self.statusRevisions[scope]?[change.id] == change.revision else {
+                    throw SectionFolderStoreError.staleUndo
+                }
+            }
+            if let order = token.order {
+                guard items.map(\.id) == order.after,
+                      Self.orderRevisions[scope] == order.revision,
+                      order.movedIDs.allSatisfy({ id in positions[id].map { items[$0].removedAt == nil } ?? false }) else {
+                    throw SectionFolderStoreError.staleUndo
+                }
+            }
+            let now = currentDate()
+            for change in token.statuses {
+                guard let position = positions[change.id] else { throw SectionFolderStoreError.staleUndo }
+                items[position].status = change.before
+                items[position].updatedAt = max(now, items[position].updatedAt)
+            }
+            if let order = token.order {
+                let latest = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+                items = try order.before.map { id in
+                    guard let item = latest[id] else { throw SectionFolderStoreError.staleUndo }
+                    return item
+                }
+            }
+            try save(items)
+            for change in token.statuses { Self.statusRevisions[scope, default: [:]][change.id] = UUID() }
+            if token.order != nil { Self.orderRevisions[scope] = UUID() }
+            return items.filter { $0.removedAt == nil }
+        }
+    }
+
+    private func activeSelection(_ ids: [String], in items: [SectionFolder]) throws -> Set<String> {
+        let selected = Set(ids)
+        let active = Set(items.lazy.filter { $0.removedAt == nil }.map(\.id))
+        guard selected.isSubset(of: active) else { throw SectionFolderStoreError.missingFolder }
+        return selected
+    }
+
+    private func batchResult(_ items: [SectionFolder], undo: SectionFolderBatchUndo? = nil) -> SectionFolderBatchResult {
+        SectionFolderBatchResult(folders: items.filter { $0.removedAt == nil }, undo: undo)
     }
 
     /// Returns all active folders. Existing target members stay first; new members follow input order.

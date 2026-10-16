@@ -43,6 +43,7 @@ enum SectionBoardDropTarget: Hashable {
     case end
     case folder(String)
     case folderCard(String)
+    case folderEnd
 }
 
 /// Resolves measured targets without consulting the view hierarchy or changing state.
@@ -68,7 +69,18 @@ enum SectionDropTargetHitTesting {
             if case .card(let id) = target, !ids.contains(id) { return target }
         }
         for (target, rect) in frames where rect.intersection(visibleContent).contains(point) {
-            switch target { case .column, .end: return target; case .card, .folder, .folderCard: break }
+            switch target { case .column, .end: return target; case .card, .folder, .folderCard, .folderEnd: break }
+        }
+        return nil
+    }
+}
+
+enum FolderDropTargetHitTesting {
+    static func target(at point: CGPoint, excluding ids: Set<String>, frames: [SectionBoardDropTarget: CGRect], viewport: CGSize) -> SectionBoardDropTarget? {
+        guard CGRect(origin: .zero, size: viewport).contains(point) else { return nil }
+        for (target, rect) in frames where rect.contains(point) {
+            if case .folderCard(let id) = target, !ids.contains(id) { return target }
+            if case .folderEnd = target { return target }
         }
         return nil
     }
@@ -101,10 +113,21 @@ private struct SectionBoardDrag {
 private struct SectionMarquee {
     let start: CGPoint
     let baseline: Set<String>
+    let folderBaseline: Set<String>
     var end: CGPoint
     var rect: CGRect {
         CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x), height: abs(start.y - end.y))
     }
+}
+
+private struct FolderBoardDrag {
+    let folder: SectionFolder
+    let ids: [String]
+    let anchor: CGPoint
+    let width: CGFloat
+    let projectID: String
+    let reviewCount: Int
+    var location: CGPoint
 }
 
 struct SectionBoardView: View {
@@ -115,14 +138,20 @@ struct SectionBoardView: View {
     @StateObject private var coordinates = SectionCanvasCoordinates()
     @State private var targetFrames: [SectionBoardDropTarget: CGRect] = [:]
     @State private var drag: SectionBoardDrag?
+    @State private var folderDrag: FolderBoardDrag?
+    @State private var rejectedMixedDrag = false
     @State private var marquee: SectionMarquee?
     @State private var selectedIDs: Set<String> = []
+    @State private var selectedFolderIDs: Set<String> = []
+    @State private var folderSelectionAnchor: String?
     @State private var selectionMode = false
     @State private var selectionAnchor: String?
     @State private var suppressOpenUntil = Date.distantPast
     @State private var viewportWidth: CGFloat = 800
 
     private var showsFolderStrip: Bool { !model.sectionFolders.isEmpty && !model.isFolderOverview }
+    private var hasActiveDrag: Bool { drag != nil || folderDrag != nil }
+    private var chosenFolders: [SectionFolder] { model.visibleFolders.filter { selectedFolderIDs.contains($0.id) } }
     private var visibleModules: [ModuleRecord] {
         let displayed = model.modules
         guard presentation == .board else { return displayed }
@@ -150,11 +179,13 @@ struct SectionBoardView: View {
         let columns = presentation == .board ? boardColumns(for: displayed) : [:]
         let visible = presentation == .board ? sectionStatuses.flatMap { columns[$0] ?? [] } : displayed
         let chosen = visible.filter { selectedIDs.contains($0.id) }
+        let folders = chosenFolders
         VStack(spacing: 0) {
             selectionToolbar(visible: visible, chosen: chosen)
             Divider()
             GeometryReader { geometry in
-                let target = drag.flatMap { dropTarget(at: $0.location, excluding: Set($0.ids), viewport: geometry.size) }
+                let target = folderDrag.flatMap { FolderDropTargetHitTesting.target(at: $0.location, excluding: Set($0.ids), frames: targetFrames, viewport: geometry.size) }
+                    ?? drag.flatMap { dropTarget(at: $0.location, excluding: Set($0.ids), viewport: geometry.size) }
                 VStack(spacing: 0) {
                     if showsFolderStrip { folderTargets(target: target) }
                     if presentation == .overview { overview(target: target, viewport: geometry.size, modules: visible, chosen: chosen) }
@@ -165,7 +196,7 @@ struct SectionBoardView: View {
                 .onPreferenceChange(SectionBoardFramePreference.self) { targetFrames = $0 }
                 .overlay {
                     SectionCanvasEvents(coordinates: coordinates,
-                        cardFrames: targetFrames.compactMap { switch $0.key { case .card, .folder, .folderCard: return $0.value; default: return nil } },
+                        cardFrames: targetFrames.compactMap { switch $0.key { case .card, .folder, .folderCard, .folderEnd: return $0.value; default: return nil } },
                         enabled: !model.isBusy,
                         begin: beginMarquee, changed: updateMarquee, ended: { marquee = nil },
                         cancel: cancelInteraction, selectAll: selectAllVisible)
@@ -184,14 +215,20 @@ struct SectionBoardView: View {
                             .offset(x: drag.location.x - drag.anchor.x, y: drag.location.y - drag.anchor.y)
                             .allowsHitTesting(false)
                     }
+                    if let folderDrag {
+                        folderDragPreview(folderDrag)
+                            .frame(width: folderDrag.width)
+                            .offset(x: folderDrag.location.x - folderDrag.anchor.x, y: folderDrag.location.y - folderDrag.anchor.y)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .clipped()
             }
             .coordinateSpace(name: sectionBoardCoordinateSpace)
         }
         .contextMenu {
-            if !chosen.isEmpty {
-                SectionSelectionContextActions(modules: chosen, presentation: presentation).disabled(drag != nil)
+            if !chosen.isEmpty || !folders.isEmpty {
+                WorkspaceSelectionContextActions(modules: chosen, folders: folders, presentation: presentation).disabled(hasActiveDrag)
             }
         }
         .onExitCommand(perform: cancelInteraction)
@@ -202,23 +239,42 @@ struct SectionBoardView: View {
             selectedIDs.formIntersection(Set(ids))
             if let drag, !Set(drag.ids).isSubset(of: Set(ids)) { cancelDrag() }
         }
+        .onChange(of: model.visibleFolders.map(\.id)) { _, ids in
+            selectedFolderIDs.formIntersection(Set(ids))
+            if let folderDrag, !Set(folderDrag.ids).isSubset(of: Set(ids)) { cancelDrag() }
+        }
         .onDisappear { resetSelection() }
     }
 
     private func selectionToolbar(visible: [ModuleRecord], chosen: [ModuleRecord]) -> some View {
-        Group {
-            if selectionMode || !selectedIDs.isEmpty {
+        let folders = chosenFolders
+        return Group {
+            if selectionMode || !selectedIDs.isEmpty || !selectedFolderIDs.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 12) {
                         selectionModeButton
                         selectionCount
-                        statusBatchMenu(chosenCount: chosen.count)
-                        hideBatchButton(chosenCount: chosen.count)
-                        MoveSectionsToFolderMenu(ids: chosen.map(\.id))
+                        if !folders.isEmpty {
+                            FolderBatchStatusMenu(ids: folders.map(\.id))
+                            Menu(L10n.tr("文件夹操作", "Folder actions")) {
+                                FolderSelectionContextActions(folders: folders)
+                            }.fixedSize()
+                            if !chosen.isEmpty {
+                                Menu(L10n.tr("分区操作（\(chosen.count)）", "Section actions (\(chosen.count))")) {
+                                    SectionSelectionContextActions(modules: chosen, presentation: presentation)
+                                }.fixedSize()
+                            }
+                        } else {
+                            statusBatchMenu(chosenCount: chosen.count)
+                            hideBatchButton(chosenCount: chosen.count)
+                            MoveSectionsToFolderMenu(ids: chosen.map(\.id))
+                        }
                         Menu {
-                            selectAllButton(visibleCount: visible.count)
+                            selectAllButton(visibleCount: visible.count + model.visibleFolders.count)
                             Divider()
-                            batchActions(selected: chosen).disabled(chosen.isEmpty)
+                            if folders.isEmpty {
+                                batchActions(selected: chosen).disabled(chosen.isEmpty)
+                            }
                             Divider()
                             undoBatchButton
                         } label: { Label(L10n.tr("更多", "More"), systemImage: "ellipsis.circle") }
@@ -247,7 +303,7 @@ struct SectionBoardView: View {
         // The canvas origin must stay fixed when a marquee changes the selected count.
         .frame(height: 34)
         .padding(.horizontal, 24).padding(.vertical, 11)
-        .background(selectedIDs.isEmpty ? Color(nsColor: .windowBackgroundColor) : FigmanStyle.accent.opacity(0.06))
+        .background(selectedIDs.isEmpty && selectedFolderIDs.isEmpty ? Color(nsColor: .windowBackgroundColor) : FigmanStyle.accent.opacity(0.06))
     }
     private var selectionModeButton: some View {
         Button {
@@ -257,7 +313,10 @@ struct SectionBoardView: View {
         }.buttonStyle(.bordered).fixedSize()
     }
     private var selectionCount: some View {
-        Text(L10n.tr("已选 \(selectedIDs.count) 项", "\(selectedIDs.count) selected"))
+        Text(selectedFolderIDs.isEmpty
+             ? L10n.tr("已选 \(selectedIDs.count) 个分区", "\(selectedIDs.count) sections selected")
+             : selectedIDs.isEmpty ? L10n.tr("已选 \(selectedFolderIDs.count) 个文件夹", "\(selectedFolderIDs.count) folders selected")
+             : L10n.tr("\(selectedFolderIDs.count) 个文件夹 · \(selectedIDs.count) 个分区", "\(selectedFolderIDs.count) folders · \(selectedIDs.count) sections"))
             .font(.system(size: 13, weight: .semibold)).monospacedDigit().fixedSize()
     }
     private func selectAllButton(visibleCount: Int) -> some View {
@@ -265,6 +324,10 @@ struct SectionBoardView: View {
             .disabled(model.isBusy || visibleCount == 0).fixedSize()
     }
     @ViewBuilder private var undoBatchButton: some View {
+        if model.folderBatchUndoAvailable {
+            Button { model.undoFolderBatch() } label: { Label(L10n.tr("撤销文件夹操作", "Undo folder action"), systemImage: "arrow.uturn.backward") }
+                .disabled(model.isBusy).fixedSize()
+        }
         if model.sectionBatchUndoAvailable {
             Button { model.undoSectionBatch() } label: { Label(L10n.tr("撤销批量操作", "Undo batch"), systemImage: "arrow.uturn.backward") }
                 .disabled(model.isBusy).fixedSize()
@@ -331,6 +394,7 @@ struct SectionBoardView: View {
     }
     private func overview(target: SectionBoardDropTarget?, viewport: CGSize, modules: [ModuleRecord], chosen: [ModuleRecord]) -> some View {
         let layout = gridLayout(width: viewport.width)
+        let foldersChosen = chosenFolders
         return ScrollView {
             if model.isFolderOverview { folderGrid(target: target) }
             if !modules.isEmpty && model.isFolderOverview && !model.visibleFolders.isEmpty {
@@ -340,7 +404,8 @@ struct SectionBoardView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: layout.gap), count: layout.effectiveColumns), alignment: .leading, spacing: 20) {
                 ForEach(modules) { module in
                     card(module, compact: false, target: target, previewHeight: layout.previewHeight,
-                         contextModules: selectedIDs.contains(module.id) ? chosen : [module])
+                         contextModules: selectedIDs.contains(module.id) ? chosen : [module],
+                         contextFolders: selectedIDs.contains(module.id) ? foldersChosen : [])
                 }
             }
             .padding(.horizontal, layout.effectiveHorizontalInset).padding(.vertical, 24)
@@ -352,52 +417,53 @@ struct SectionBoardView: View {
     }
     private func folderGrid(target: SectionBoardDropTarget?) -> some View {
         let folders = model.visibleFolders
+        let selected = folders.filter { selectedFolderIDs.contains($0.id) }
+        let selectedSections = chosenModules
         let ownership = model.folderOwnership
         let reviewCounts = model.folderReviewCounts
         let matches = Dictionary(grouping: model.folderMatchingModules, by: { ownership[$0.id] ?? "" }).mapValues(\.count)
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-            ForEach(folders) { folder in
-                VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    Button { model.selectFolder(folder.id, preservingFilters: true) } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "folder.fill").font(.system(size: 28)).foregroundStyle(FigmanStyle.accent)
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text(folder.title).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-                                Text(model.hasSectionCriteria
-                                     ? L10n.tr("\(matches[folder.id, default: 0]) 项匹配 · 打开查看", "\(matches[folder.id, default: 0]) matches · Open folder")
-                                     : L10n.tr("\(folder.sectionIDs.count) 个分区 · 打开查看", "\(folder.sectionIDs.count) sections · Open folder"))
-                                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }.padding(.vertical, 14).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(model.isBusy || drag != nil)
-                        .accessibilityLabel(L10n.tr("打开文件夹 \(folder.title)", "Open folder \(folder.title)"))
-                    Menu { SectionFolderActions(folder: folder) } label: { Image(systemName: "ellipsis") }
-                        .menuStyle(.borderlessButton).fixedSize().disabled(model.isBusy)
-                        .accessibilityLabel(L10n.tr("管理文件夹 \(folder.title)", "Manage folder \(folder.title)"))
-                }
-                HStack {
-                    SectionFolderStatusMenu(folder: folder)
-                    Spacer()
-                    Text(L10n.tr("文件夹", "Folder")).font(.caption).foregroundStyle(.secondary)
-                }.padding(.bottom, 14)
-                if reviewCounts[folder.id, default: 0] > 0 {
-                    Button { model.showFolderReview(folder) } label: {
-                        Label(L10n.tr("\(reviewCounts[folder.id, default: 0]) 项设计更新 · 待复核", "\(reviewCounts[folder.id, default: 0]) design updates · Review needed"), systemImage: "arrow.triangle.branch")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.orange)
-                            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                    }.buttonStyle(.plain).disabled(model.isBusy || drag != nil).padding(.bottom, 12)
-                }
-                }.padding(.horizontal, 16)
-                    .frame(minHeight: 114)
-                    .background(target == .folderCard(folder.id) ? FigmanStyle.selection : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(target == .folderCard(folder.id) ? FigmanStyle.accent : Color.secondary.opacity(0.18), lineWidth: target == .folderCard(folder.id) ? 2 : 1))
+        return VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
+                ForEach(folders) { folder in
+                    SelectableFolderCard(folder: folder,
+                        detail: model.hasSectionCriteria
+                            ? L10n.tr("\(matches[folder.id, default: 0]) 项匹配", "\(matches[folder.id, default: 0]) matches")
+                            : L10n.tr("\(folder.sectionIDs.count) 个分区", "\(folder.sectionIDs.count) sections"),
+                        reviewCount: reviewCounts[folder.id, default: 0], selected: selectedFolderIDs.contains(folder.id),
+                        selectionMode: selectionMode, targeted: folderDrag == nil && target == .folderCard(folder.id), disabled: model.isBusy,
+                        coordinates: coordinates, onClick: { clickFolder(folder, modifiers: $0) },
+                        onContext: { prepareFolderContext(folder) },
+                        onDrag: { updateFolderDrag(folder, point: $0, start: $1) },
+                        onEnd: finishFolderDrag, onCancel: cancelDrag,
+                        actions: AnyView(folderContext(folder,
+                            folders: selectedFolderIDs.contains(folder.id) ? selected : [folder],
+                            modules: selectedFolderIDs.contains(folder.id) ? selectedSections : [])))
+                    .opacity(folderDrag?.ids.contains(folder.id) == true ? 0.35 : 1)
+                    .overlay(alignment: .top) {
+                        if folderDrag != nil && target == .folderCard(folder.id) {
+                            Capsule().fill(FigmanStyle.accent).frame(height: 4).offset(y: -6).allowsHitTesting(false)
+                        }
+                    }
                     .sectionBoardTarget(.folderCard(folder.id))
-                    .contextMenu { SectionFolderActions(folder: folder) }
+                }
+            }
+            if !folders.isEmpty {
+                Text(target == .folderEnd ? L10n.tr("松开，放到文件夹最后", "Release to place folders last") : L10n.tr("文件夹按手动顺序排列 · 拖到这里放在最后", "Folders use manual order · Drop here to place last"))
+                    .font(.system(size: 12)).foregroundStyle(target == .folderEnd ? FigmanStyle.accent : .secondary)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(target == .folderEnd ? FigmanStyle.selection : Color.secondary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
+                    .sectionBoardTarget(.folderEnd)
             }
         }.padding(.horizontal, 24).padding(.top, folders.isEmpty ? 0 : 20).padding(.bottom, folders.isEmpty ? 0 : 12)
+    }
+    @ViewBuilder private func folderContext(_ folder: SectionFolder, folders: [SectionFolder], modules: [ModuleRecord]) -> some View {
+        if folders.count == 1 && modules.isEmpty {
+            Button(L10n.tr("打开文件夹", "Open folder")) { model.selectFolder(folder.id, preservingFilters: true) }
+            SectionFolderActions(folder: folder)
+            Divider()
+        }
+        WorkspaceSelectionContextActions(modules: modules, folders: folders, presentation: presentation)
+            .disabled(hasActiveDrag)
     }
     private func folderTargets(target: SectionBoardDropTarget?) -> some View {
         ScrollView(.horizontal) {
@@ -420,7 +486,8 @@ struct SectionBoardView: View {
             .sectionBoardTarget(.folder(id))
     }
     private func board(target: SectionBoardDropTarget?, viewport: CGSize, columns: [WorkStatus: [ModuleRecord]], chosen: [ModuleRecord]) -> some View {
-        ScrollView([.horizontal, .vertical]) {
+        let foldersChosen = chosenFolders
+        return ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 0) {
             if model.isFolderOverview { folderGrid(target: target).frame(width: viewport.width) }
             HStack(alignment: .top, spacing: 16) {
@@ -433,7 +500,8 @@ struct SectionBoardView: View {
                         }.padding(.horizontal, 3)
                         ForEach(modules) { module in
                             card(module, compact: true, target: target,
-                                 contextModules: selectedIDs.contains(module.id) ? chosen : [module])
+                                 contextModules: selectedIDs.contains(module.id) ? chosen : [module],
+                         contextFolders: selectedIDs.contains(module.id) ? foldersChosen : [])
                         }
                         endTarget(targeted: target == .column(status.rawValue), status: status).sectionBoardTarget(.column(status.rawValue))
                     }
@@ -445,10 +513,10 @@ struct SectionBoardView: View {
             }
         }
     }
-    private func card(_ module: ModuleRecord, compact: Bool, target: SectionBoardDropTarget?, previewHeight: Double? = nil, contextModules: [ModuleRecord]) -> some View {
+    private func card(_ module: ModuleRecord, compact: Bool, target: SectionBoardDropTarget?, previewHeight: Double? = nil, contextModules: [ModuleRecord], contextFolders: [SectionFolder]) -> some View {
         SectionCard(module: module, compact: compact, presentation: presentation, onOpen: { click($0, modifiers: NSEvent.modifierFlags) }, onPreview: onOpen,
-            contextModules: contextModules, onContextSelection: { prepareContextSelection(module) },
-            detailInteractionDisabled: drag != nil, previewHeight: previewHeight, selected: selectedIDs.contains(module.id), selectionMode: selectionMode,
+            contextModules: contextModules, contextFolders: contextFolders, onContextSelection: { prepareContextSelection(module) },
+            detailInteractionDisabled: hasActiveDrag, previewHeight: previewHeight, selected: selectedIDs.contains(module.id), selectionMode: selectionMode,
             onToggleSelection: { click(module, modifiers: NSEvent.modifierFlags.union(.command)) }, coordinates: coordinates,
             onPointerClick: { click(module, modifiers: $0) },
             onPointerDragChanged: { point, start in updateDrag(module: module, point: point, start: start) },
@@ -462,8 +530,9 @@ struct SectionBoardView: View {
             .sectionBoardTarget(.card(module.id))
     }
     private func prepareContextSelection(_ module: ModuleRecord) {
-        guard !model.isBusy, drag == nil else { return }
+        guard !model.isBusy, !hasActiveDrag else { return }
         focusSelectionCanvas()
+        if !selectedIDs.contains(module.id) { selectedFolderIDs = [] }
         selectedIDs = Set(SectionContextSelection.ids(clickedID: module.id, selectedIDs: selectedIDs, visibleIDs: visibleModules.map(\.id)))
         selectionMode = !selectedIDs.isEmpty
         selectionAnchor = module.id
@@ -479,7 +548,7 @@ struct SectionBoardView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style: StrokeStyle(lineWidth: targeted ? 2 : 1, dash: [5, 4])).foregroundStyle(targeted ? FigmanStyle.accent : Color.secondary.opacity(0.2)))
     }
     private func click(_ module: ModuleRecord, modifiers: NSEvent.ModifierFlags) {
-        guard drag == nil, Date() > suppressOpenUntil else { return }
+        guard !hasActiveDrag, Date() > suppressOpenUntil else { return }
         if modifiers.contains(.shift) {
             let ids = visibleModules.map(\.id)
             if let anchor = selectionAnchor, let from = ids.firstIndex(of: anchor), let to = ids.firstIndex(of: module.id) {
@@ -491,15 +560,16 @@ struct SectionBoardView: View {
         else { onOpen(module) }
     }
     private func toggleSelection(_ id: String) {
-        guard drag == nil, !model.isBusy else { return }
+        guard !hasActiveDrag, !model.isBusy else { return }
         focusSelectionCanvas()
         selectionMode = true; selectionAnchor = id
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
     }
     private func selectAllVisible() {
-        guard !model.isBusy else { return }
+        guard !model.isBusy, !hasActiveDrag, !rejectedMixedDrag else { return }
         focusSelectionCanvas()
         selectionMode = true; selectedIDs = Set(visibleModules.map(\.id)); selectionAnchor = visibleModules.first?.id
+        selectedFolderIDs = Set(model.visibleFolders.map(\.id)); folderSelectionAnchor = model.visibleFolders.first?.id
     }
     private func focusSelectionCanvas() {
         // Checkbox and context-menu clicks are SwiftUI controls and otherwise leave
@@ -507,11 +577,13 @@ struct SectionBoardView: View {
         if let view = coordinates.view { view.window?.makeFirstResponder(view) }
     }
     private func beginMarquee(_ point: CGPoint, modifiers: NSEvent.ModifierFlags) {
-        guard drag == nil else { return }
+        guard !hasActiveDrag else { return }
         let additive = modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.shift)
         let baseline = additive ? selectedIDs : []
-        marquee = SectionMarquee(start: point, baseline: baseline, end: point)
+        let folders = additive ? selectedFolderIDs : []
+        marquee = SectionMarquee(start: point, baseline: baseline, folderBaseline: folders, end: point)
         selectedIDs = baseline
+        selectedFolderIDs = folders
     }
     private func updateMarquee(_ point: CGPoint) {
         guard var selection = marquee else { return }
@@ -524,14 +596,23 @@ struct SectionBoardView: View {
             return nil
         }
         selectedIDs = selection.baseline.union(enclosed)
+        let visibleFolders = Set(model.visibleFolders.map(\.id))
+        let folderHits = targetFrames.compactMap { target, rect -> String? in
+            if case .folderCard(let id) = target, visibleFolders.contains(id), rect.intersects(selection.rect) { return id }
+            return nil
+        }
+        selectedFolderIDs = selection.folderBaseline.union(folderHits)
     }
     private func dropTarget(at point: CGPoint, excluding ids: Set<String>, viewport: CGSize) -> SectionBoardDropTarget? {
         SectionDropTargetHitTesting.target(at: point, excluding: ids, frames: targetFrames, viewport: viewport,
                                            folderStripHeight: showsFolderStrip ? sectionFolderStripHeight : 0)
     }
     private func updateDrag(module: ModuleRecord, point: CGPoint, start: CGPoint) {
-        guard !model.isBusy else { return }
+        guard !model.isBusy, folderDrag == nil, !rejectedMixedDrag else { return }
         if drag == nil {
+            if selectedIDs.contains(module.id), !selectedFolderIDs.isEmpty { rejectMixedDrag(); return }
+            if !selectedIDs.contains(module.id) { selectedIDs = [module.id]; selectedFolderIDs = [] }
+            selectionMode = true
             let rect = targetFrames[.card(module.id)] ?? CGRect(x: start.x - 20, y: start.y - 20, width: 320, height: 400)
             let ids = selectedIDs.contains(module.id) ? chosenIDs : [module.id]
             drag = SectionBoardDrag(module: module, ids: ids, anchor: CGPoint(x: start.x - rect.minX, y: start.y - rect.minY), width: rect.width, previewHeight: presentation == .board ? 176 : gridLayout(width: viewportWidth).previewHeight, location: point)
@@ -540,6 +621,7 @@ struct SectionBoardView: View {
         } else { drag?.location = point }
     }
     private func finishDrag(_ point: CGPoint) {
+        if rejectedMixedDrag { cancelDrag(); return }
         guard let drag else { return }
         defer { cancelDrag() }
         guard !model.isBusy, let view = coordinates.view,
@@ -552,20 +634,86 @@ struct SectionBoardView: View {
             if let status = WorkStatus(rawValue: status) { model.moveModules(ids: drag.ids, to: status, beforeID: nil) }
         case .end: model.reorderModules(ids: drag.ids, beforeID: nil)
         case .folder(let id), .folderCard(let id): model.moveToFolder(ids: drag.ids, folderID: id.isEmpty ? nil : id)
+        case .folderEnd: break
         }
         SectionDragDiagnostics.record("gesture-applied", ["node": drag.module.nodeID, "count": "\(drag.ids.count)"])
     }
     private func cancelDrag() {
-        let wasDragging = drag != nil
-        drag = nil
+        let wasDragging = hasActiveDrag || rejectedMixedDrag
+        drag = nil; folderDrag = nil; rejectedMixedDrag = false
         if wasDragging { suppressOpenUntil = Date().addingTimeInterval(0.3) }
     }
     private func cancelInteraction() {
-        if drag != nil { cancelDrag() }
-        else if let marquee { selectedIDs = marquee.baseline; self.marquee = nil }
+        if hasActiveDrag || rejectedMixedDrag { cancelDrag() }
+        else if let marquee { selectedIDs = marquee.baseline; selectedFolderIDs = marquee.folderBaseline; self.marquee = nil }
         else { resetSelection() }
     }
-    private func resetSelection() { cancelDrag(); marquee = nil; selectedIDs = []; selectionAnchor = nil; selectionMode = false }
+    private func resetSelection() { cancelDrag(); marquee = nil; selectedIDs = []; selectedFolderIDs = []; selectionAnchor = nil; folderSelectionAnchor = nil; selectionMode = false }
+    private func rejectMixedDrag() {
+        rejectedMixedDrag = true
+        model.infoMessage = L10n.tr("文件夹和分区请分别拖动；右键可按类型批量管理。", "Drag folders and sections separately. Right-click to manage each selected type.")
+    }
+    private func clickFolder(_ folder: SectionFolder, modifiers: NSEvent.ModifierFlags) {
+        guard !model.isBusy, !hasActiveDrag, Date() > suppressOpenUntil else { return }
+        if selectionMode || modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.shift) {
+            focusSelectionCanvas(); selectionMode = true
+            let ids = model.visibleFolders.map(\.id)
+            if modifiers.contains(.shift), let anchor = folderSelectionAnchor,
+               let from = ids.firstIndex(of: anchor), let to = ids.firstIndex(of: folder.id) {
+                selectedFolderIDs.formUnion(ids[min(from, to)...max(from, to)])
+            } else {
+                if selectedFolderIDs.contains(folder.id) { selectedFolderIDs.remove(folder.id) }
+                else { selectedFolderIDs.insert(folder.id) }
+                folderSelectionAnchor = folder.id
+            }
+        } else { model.selectFolder(folder.id, preservingFilters: true) }
+    }
+    private func prepareFolderContext(_ folder: SectionFolder) {
+        guard !model.isBusy, !hasActiveDrag else { return }
+        focusSelectionCanvas()
+        if !selectedFolderIDs.contains(folder.id) { selectedIDs = [] }
+        selectedFolderIDs = Set(SectionContextSelection.ids(clickedID: folder.id, selectedIDs: selectedFolderIDs, visibleIDs: model.visibleFolders.map(\.id)))
+        selectionMode = !selectedFolderIDs.isEmpty; folderSelectionAnchor = folder.id
+    }
+    private func updateFolderDrag(_ folder: SectionFolder, point: CGPoint, start: CGPoint) {
+        guard !model.isBusy, drag == nil, !rejectedMixedDrag else { return }
+        if folderDrag == nil {
+            if selectedFolderIDs.contains(folder.id), !selectedIDs.isEmpty { rejectMixedDrag(); return }
+            if !selectedFolderIDs.contains(folder.id) { selectedFolderIDs = [folder.id]; selectedIDs = [] }
+            selectionMode = true
+            let rect = targetFrames[.folderCard(folder.id)] ?? CGRect(x: start.x - 20, y: start.y - 20, width: 280, height: 130)
+            folderDrag = FolderBoardDrag(folder: folder, ids: chosenFolders.map(\.id),
+                anchor: CGPoint(x: start.x - rect.minX, y: start.y - rect.minY), width: rect.width,
+                projectID: model.selectedProjectID, reviewCount: model.folderReviewCount(folder), location: point)
+            suppressOpenUntil = .distantFuture
+        } else { folderDrag?.location = point }
+    }
+    private func finishFolderDrag(_ point: CGPoint) {
+        if rejectedMixedDrag { cancelDrag(); return }
+        guard let folderDrag else { return }
+        defer { cancelDrag() }
+        let visible = Set(model.visibleFolders.map(\.id))
+        guard !model.isBusy, folderDrag.projectID == model.selectedProjectID,
+              !folderDrag.ids.isEmpty, Set(folderDrag.ids).isSubset(of: visible), let view = coordinates.view,
+              let target = FolderDropTargetHitTesting.target(at: point, excluding: Set(folderDrag.ids), frames: targetFrames, viewport: view.bounds.size) else { return }
+        switch target {
+        case .folderCard(let before) where visible.contains(before): model.reorderFolders(ids: folderDrag.ids, beforeID: before)
+        case .folderEnd: model.reorderFolders(ids: folderDrag.ids, beforeID: nil)
+        default: break
+        }
+    }
+    private func folderDragPreview(_ drag: FolderBoardDrag) -> some View {
+        SelectableFolderCard(folder: drag.folder, detail: L10n.tr("\(drag.folder.sectionIDs.count) 个分区", "\(drag.folder.sectionIDs.count) sections"),
+            reviewCount: drag.reviewCount, previewOnly: true)
+            .overlay(alignment: .topTrailing) {
+                if drag.ids.count > 1 {
+                    Text(L10n.tr("\(drag.ids.count) 个文件夹", "\(drag.ids.count) folders"))
+                        .font(.system(size: 12, weight: .semibold)).padding(7)
+                        .foregroundStyle(.white).background(FigmanStyle.accent, in: Capsule()).offset(y: -12)
+                }
+            }
+            .shadow(color: .black.opacity(0.22), radius: 16, y: 8).opacity(0.94).accessibilityHidden(true)
+    }
     private func dragPreview(_ drag: SectionBoardDrag, target: SectionBoardDropTarget?) -> some View {
         SectionCard(module: drag.module, compact: presentation == .board, onOpen: { _ in }, detailInteractionDisabled: true, previewHeight: drag.previewHeight,
             selected: false, previewOnly: true)
@@ -595,6 +743,7 @@ struct SectionCard: View {
     let onOpen: (ModuleRecord) -> Void
     var onPreview: ((ModuleRecord) -> Void)?
     var contextModules: [ModuleRecord] = []
+    var contextFolders: [SectionFolder] = []
     var onContextSelection: (() -> Void)?
     var detailInteractionDisabled = false
     var previewHeight: Double?
@@ -691,7 +840,7 @@ struct SectionCard: View {
     }
     @ViewBuilder private var contextActions: some View {
         if !contextModules.isEmpty {
-            if contextModules.count == 1 {
+            if contextModules.count == 1 && contextFolders.isEmpty {
                 Button(L10n.tr("打开分区", "Open section")) {
                     if !model.browsableChildSections(for: module).isEmpty { model.enterSection(module) }
                     else { (onPreview ?? onOpen)(module) }
@@ -702,7 +851,7 @@ struct SectionCard: View {
                 Button(L10n.tr("编辑标题与简介…", "Edit title & summary…")) { model.presentSectionInfoEditor(module) }.disabled(model.isBusy)
                 Divider()
             }
-            SectionSelectionContextActions(modules: contextModules, presentation: presentation).disabled(detailInteractionDisabled)
+            WorkspaceSelectionContextActions(modules: contextModules, folders: contextFolders, presentation: presentation).disabled(detailInteractionDisabled)
         } else {
             SectionActionItems(module: module, presentation: presentation, onOpen: onOpen, onPreview: onPreview)
         }

@@ -112,6 +112,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var aiUndoAvailable = false
     private var lastAIChanges: (projectID: String, suggestions: [AIOrganizationSuggestion])?
     @Published private(set) var sectionBatchUndoAvailable = false
+    @Published private(set) var folderBatchUndoAvailable = false
+    private var lastFolderBatch: (projectID: String, undo: SectionFolderBatchUndo)?
     private var lastSectionBatch: (projectID: String, undo: SectionBatchUndo, previousSort: SectionSort, previousSortSetting: String?, changedSort: Bool)?
     private var suppressSectionSortPersistence = false
     @Published var state = WorkspaceState()
@@ -433,6 +435,39 @@ final class AppModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    func batchSetFolderStatus(ids: [String], status: WorkStatus) {
+        guard !ids.isEmpty, !isBusy, !storageFailure else { return }
+        do {
+            let result = try SectionFolderStore(directory: directory).setStatus(ids: ids, status: status)
+            sectionFolders = result.folders
+            if let undo = result.undo {
+                lastFolderBatch = (selectedProjectID, undo); folderBatchUndoAvailable = true
+            }
+            infoMessage = L10n.tr("已更新 \(Set(ids).count) 个文件夹的状态，内部成员进度保留。", "Updated \(Set(ids).count) folder statuses; member progress is unchanged.")
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func reorderFolders(ids: [String], beforeID: String?) {
+        guard !ids.isEmpty, !isBusy, !storageFailure else { return }
+        do {
+            let result = try SectionFolderStore(directory: directory).reorder(ids: ids, beforeID: beforeID)
+            sectionFolders = result.folders
+            if let undo = result.undo {
+                lastFolderBatch = (selectedProjectID, undo); folderBatchUndoAvailable = true
+                infoMessage = L10n.tr("文件夹顺序已保存，可撤销。", "Folder order saved. Undo is available.")
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func undoFolderBatch() {
+        guard !isBusy, !storageFailure, let batch = lastFolderBatch, batch.projectID == selectedProjectID else { return }
+        do {
+            sectionFolders = try SectionFolderStore(directory: directory).undo(batch.undo)
+            lastFolderBatch = nil; folderBatchUndoAvailable = false
+            infoMessage = L10n.tr("已撤销文件夹操作，内部成员保持不变。", "Folder action undone; members are unchanged.")
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     @discardableResult
     func moveToFolder(ids: [String], folderID: String?) -> Bool {
         guard !isBusy, !storageFailure else { return false }
@@ -597,6 +632,7 @@ final class AppModel: ObservableObject {
         query = ""; filter = .all; platformFilter = nil; showChanges = false
         statusFilter = nil; prdAssociationFilter = .all; prdAttachments = []; visibilityFilter = .all; userEditFilter = .all; sectionSort = .visual
         lastSectionBatch = nil; sectionBatchUndoAvailable = false
+        lastFolderBatch = nil; folderBatchUndoAvailable = false
         lastAIExportURL = nil; lastAIExportModuleID = nil; pendingImport = nil; infoMessage = nil; errorMessage = nil
         lastAIExportPrompt = nil; lastAIExportMainPrompt = ""; lastAIExportAdditional = ""; designAlertMessage = nil
         applyModuleCaches(ModuleCaches())
@@ -836,14 +872,9 @@ final class AppModel: ObservableObject {
             let onlyFolderCriteria = platformFilter == nil && visibilityFilter == .all && prdAssociationFilter == .all && userEditFilter == .all
             return matchingIDs.contains(folder.id) || (onlyFolderCriteria && (term.isEmpty || folder.title.localizedCaseInsensitiveContains(term)))
         }
-        switch sectionSort {
-        case .name: return folders.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .recentChanges: return folders.sorted { $0.updatedAt > $1.updatedAt }
-        case .status:
-            let rank = Dictionary(WorkStatus.allCases.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
-            return folders.sorted { (rank[$0.status] ?? 0) < (rank[$1.status] ?? 0) }
-        default: return folders
-        }
+        // Local folders have their own persistent manual order. Section sorting
+        // must not silently replace a folder order the user just dragged.
+        return folders
     }
     var modules: [ModuleRecord] {
         let matching = matchingModules
