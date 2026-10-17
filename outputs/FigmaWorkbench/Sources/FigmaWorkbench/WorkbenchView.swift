@@ -417,9 +417,9 @@ struct WorkbenchView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if showTransport {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) { syncTransportSummary; Spacer(minLength: 10); syncTransportAction }
+                        HStack(spacing: 16) { syncTransportSummary(status); Spacer(minLength: 10); syncTransportAction(status) }
                             .fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 12) { syncTransportSummary; syncTransportAction }
+                        VStack(alignment: .leading, spacing: 12) { syncTransportSummary(status); syncTransportAction(status) }
                     }
                 }
                 if showTransport && localChanges { Divider() }
@@ -438,21 +438,21 @@ struct WorkbenchView: View {
         }
     }
 
-    private var syncTransportSummary: some View {
+    private func syncTransportSummary(_ status: DesignSyncPresentation) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: model.designSyncPresentation.symbol).font(.system(size: 20)).foregroundStyle(.orange)
+            Image(systemName: status.symbol).font(.system(size: 20)).foregroundStyle(.orange)
                 .frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 5) {
-                Text(model.designSyncPresentation.title).font(.system(size: 14, weight: .semibold))
-                Text(model.designSyncPresentation.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(status.title).font(.system(size: 14, weight: .semibold))
+                Text(status.detail).font(.system(size: 12)).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         }
     }
-    @ViewBuilder private var syncTransportAction: some View {
-        if model.designSyncPresentation.action != .none {
-            Button(model.designSyncPresentation.actionTitle, action: model.performSyncPresentationAction)
+    @ViewBuilder private func syncTransportAction(_ status: DesignSyncPresentation) -> some View {
+        if status.action != .none {
+            Button(status.actionTitle, action: model.performSyncPresentationAction)
                 .buttonStyle(FigmanPrimaryButtonStyle()).disabled(model.isBusy).fixedSize()
-        } else { ProgressView().controlSize(.small).accessibilityLabel(model.designSyncPresentation.title) }
+        } else { ProgressView().controlSize(.small).accessibilityLabel(status.title) }
     }
 
     private var designUpdateSummary: some View {

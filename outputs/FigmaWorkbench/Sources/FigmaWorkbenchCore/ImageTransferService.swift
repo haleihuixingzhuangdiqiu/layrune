@@ -7,15 +7,22 @@ public struct PreparedPNGImage: @unchecked Sendable {
     public let thumbnail: CGImage?
 }
 
-/// Preview renders, preview downloads and export downloads share one process-wide budget.
+/// Preview renders, preview downloads and export downloads share one process-wide network budget.
+/// Local cache reads use a separate small decode pool so slow requests cannot block cached browsing.
 /// Signed source URLs live only for the duration of a request; only PNG bytes are saved.
 public actor ImageTransferService {
     public static let shared = ImageTransferService()
     private let limiter = AsyncRequestLimiter()
+    private let cacheLimiter = AsyncRequestLimiter(limit: 2)
+    private let cachedReader: @Sendable (URL, Int?) async throws -> PreparedPNGImage
     private let session: URLSession
     private var cooldown: FigmaAPIError?
 
-    private init() {
+    // The internal reader seam allows deterministic scheduling tests without a live network or large files.
+    init(cachedReader: (@Sendable (URL, Int?) async throws -> PreparedPNGImage)? = nil) {
+        self.cachedReader = cachedReader ?? { url, maximum in
+            try await Self.background { try Self.readPNG(at: url, thumbnailMaxDimension: maximum) }
+        }
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
         config.httpShouldSetCookies = false
@@ -33,17 +40,21 @@ public actor ImageTransferService {
         }
     }
 
-    public func cachedPNG(at candidates: [URL], limit: Int, thumbnailMaxDimension: Int? = nil) async throws -> PreparedPNGImage? {
-        try await limiter.withPermit(limit: limit) {
-            try await Self.background {
-                for candidate in candidates {
+    public func cachedPNG(at candidates: [URL], limit _: Int, thumbnailMaxDimension: Int? = nil) async throws -> PreparedPNGImage? {
+        let reader = cachedReader
+        // Network concurrency settings do not expand the local bitmap allocation budget.
+        return try await cacheLimiter.withPermit(limit: 2) {
+            for candidate in candidates {
+                try Task.checkCancellation()
+                do {
+                    let image = try await reader(candidate, thumbnailMaxDimension)
                     try Task.checkCancellation()
-                    do { return try Self.readPNG(at: candidate, thumbnailMaxDimension: thumbnailMaxDimension) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch { continue }
+                    return image
                 }
-                return nil
+                catch is CancellationError { throw CancellationError() }
+                catch { continue }
             }
+            return nil
         }
     }
 

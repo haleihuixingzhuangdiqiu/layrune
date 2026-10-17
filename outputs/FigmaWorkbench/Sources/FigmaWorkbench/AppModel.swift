@@ -101,6 +101,37 @@ private enum LocalImportPayload: Sendable {
     case snapshot(FileSnapshot)
 }
 
+/// Small query identity only. Large snapshots are invalidated by assignment,
+/// never compared or hashed on the rendering path.
+private struct SectionBrowseQuery: Equatable {
+    let projectID: String
+    let query: String
+    let filter: ModuleFilter
+    let platform: String?
+    let status: WorkStatus?
+    let prd: PRDAssociationFilter
+    let visibility: SourceVisibilityFilter
+    let userEdit: SectionUserEditFilter
+    let sort: SectionSort
+    let file: String?
+    let page: String?
+    let parent: String?
+    let folder: String?
+    let unfiled: Bool
+    let changes: Bool
+}
+
+/// Counters measure cache work deterministically without recording project data.
+struct DerivedDataCacheStatistics: Equatable {
+    var folderOwnershipBuilds = 0
+    var filteredModulesBuilds = 0
+    var syncScopeBuilds = 0
+    var syncCompletenessBuilds = 0
+    var unreadChangeCountBuilds = 0
+    var removedReviewChangesBuilds = 0
+    var reviewPendingCountBuilds = 0
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     let aiOrganization = AIOrganizationController()
@@ -118,7 +149,7 @@ final class AppModel: ObservableObject {
     private var lastFolderBatch: (projectID: String, undo: SectionFolderBatchUndo)?
     private var lastSectionBatch: (projectID: String, undo: SectionBatchUndo, previousSort: SectionSort, previousSortSetting: String?, changedSort: Bool)?
     private var suppressSectionSortPersistence = false
-    @Published var state = WorkspaceState()
+    @Published var state = WorkspaceState() { didSet { invalidateDerivedData(); invalidateChangeStatistics() } }
     @Published var selectedModuleID: String? { didSet { if oldValue != selectedModuleID { previewImage = nil; previewMessage = nil } } }
     @Published var selectedFileKey: String?
     @Published var selectedPageID: String?
@@ -128,7 +159,7 @@ final class AppModel: ObservableObject {
     @Published var platformFilter: String?
     @Published var statusFilter: WorkStatus?
     @Published var prdAssociationFilter: PRDAssociationFilter = .all
-    @Published private(set) var prdAttachments: [PRDAttachment] = []
+    @Published private(set) var prdAttachments: [PRDAttachment] = [] { didSet { invalidateBrowsingData() } }
     @Published var visibilityFilter: SourceVisibilityFilter = .all
     @Published var userEditFilter: SectionUserEditFilter = .all
     @Published var sectionSort: SectionSort = .visual {
@@ -183,7 +214,7 @@ final class AppModel: ObservableObject {
     @Published var loadingGroups: [LoadingGroup] = []
     @Published var activeLoadingGroupID: String?
     @Published var language: FigmanLanguage = L10n.language { didSet { L10n.language = language } }
-    @Published var excludedModuleIDs: Set<String> = []
+    @Published var excludedModuleIDs: Set<String> = [] { didSet { invalidateBrowsingData() } }
     @Published var authorizingFeature = false
     var protectedActionAuthorizer: ((String) async -> Bool)?
 
@@ -197,12 +228,12 @@ final class AppModel: ObservableObject {
     private var focusExpectedOutlines: [String: FileFocusOutline] = [:]
     @Published var projects: [WorkspaceProject] = []
     @Published var selectedProjectID = "" {
-        didSet { if oldValue != selectedProjectID { organizationSession = nil; sectionInfoEditor = nil; aiOrganization.cancel(); lastAIChanges = nil; aiUndoAvailable = false; aiChatSection = nil } }
+        didSet { if oldValue != selectedProjectID { invalidateDerivedData(); invalidateChangeStatistics(); organizationSession = nil; sectionInfoEditor = nil; aiOrganization.cancel(); lastAIChanges = nil; aiUndoAvailable = false; aiChatSection = nil } }
     }
     @Published var projectManagementPresented = false
     @Published var settingsPresented = false
     @Published var projectPRDPresented = false
-    @Published var sectionFolders: [SectionFolder] = []
+    @Published var sectionFolders: [SectionFolder] = [] { didSet { folderOwnershipCache = nil; invalidateBrowsingData() } }
     @Published var selectedFolderID: String?
     @Published var showsUnfiledSections = false
     @Published var folderSheet: SectionFolderSheetRequest?
@@ -236,7 +267,7 @@ final class AppModel: ObservableObject {
     @Published var previewImage: NSImage?
     @Published var previewBusy = false
     @Published var previewMessage: String?
-    @Published private(set) var allModules: [ModuleRecord] = []
+    @Published private(set) var allModules: [ModuleRecord] = [] { didSet { folderOwnershipCache = nil; reviewPendingCountCache = nil; invalidateBrowsingData() } }
     @Published private(set) var unclassifiedModules: [ModuleRecord] = []
     @Published private(set) var looseSourceGroups: [LooseSourceGroup] = []
     @Published var previewImages: [String: NSImage] = [:]
@@ -260,7 +291,12 @@ final class AppModel: ObservableObject {
     private var webSignInTask: Task<Void, Never>?
     private let api = FigmaAPIClient()
     private let offlineTest: Bool
-    private var settings = LocalSettings()
+    private var settings = LocalSettings() {
+        didSet {
+            invalidateDerivedData()
+            if oldValue.seenChangeIDs != settings.seenChangeIDs { unreadChangeCountCache = nil }
+        }
+    }
     private var timer: Timer?
     private var automaticTimerGeneration = UUID()
     private var prdObserver: AnyCancellable?
@@ -274,10 +310,10 @@ final class AppModel: ObservableObject {
     private var notesFlushInFlight = false
     private var notesFlushRetryBlocked = false
     private var moduleLookup: [String: ModuleRecord] = [:]
-    private var sectionLookup: [String: SectionGroup] = [:]
-    private var nodeLookup: [String: SourceNode] = [:]
-    private var sourceOrder: [String: Int] = [:]
-    private var visualOrder: [String: Int] = [:]
+    private var sectionLookup: [String: SectionGroup] = [:] { didSet { folderOwnershipCache = nil; invalidateBrowsingData() } }
+    private var nodeLookup: [String: SourceNode] = [:] { didSet { invalidateDerivedData(); invalidateChangeStatistics() } }
+    private var sourceOrder: [String: Int] = [:] { didSet { invalidateBrowsingData() } }
+    private var visualOrder: [String: Int] = [:] { didSet { invalidateBrowsingData() } }
     private var previewQueue: [String: (fileKey: String, nodeID: String, scale: Double, requestID: String)] = [:]
     private var previewIdentities: [String: (sourceKey: String, purpose: PreviewImagePurpose)] = [:]
     private var previewConsumers: [UUID: String] = [:]
@@ -298,6 +334,43 @@ final class AppModel: ObservableObject {
     @Published var lastAIExportMainPrompt = ""
     @Published var lastAIExportAdditional = ""
     private let feishu = FeishuPDFService()
+
+    // These caches intentionally do not publish. Loading a thumbnail, updating
+    // transfer progress or moving a drag ghost must not rebuild the source graph.
+    private var folderOwnershipCache: [String: String]?
+    private var folderReviewCountsCache: [String: Int]?
+    private var filteredModulesCache: [Bool: (query: SectionBrowseQuery, modules: [ModuleRecord])] = [:]
+    private var visibleFoldersCache: (query: SectionBrowseQuery, folders: [SectionFolder])?
+    private var modulesCache: (query: SectionBrowseQuery, modules: [ModuleRecord])?
+    private var syncScopesCache: [String: FileFocusScope]?
+    private var syncScopeIdentityCache: String?
+    private var syncIncompleteCountCache: Int?
+    private var unreadChangeCountCache: Int?
+    private var removedReviewChangesCache: [DesignChange]?
+    private var reviewPendingCountCache: Int?
+    private(set) var derivedDataCacheStatistics = DerivedDataCacheStatistics()
+
+    private var browseQuery: SectionBrowseQuery {
+        SectionBrowseQuery(projectID: selectedProjectID, query: query, filter: filter,
+            platform: platformFilter, status: statusFilter, prd: prdAssociationFilter,
+            visibility: visibilityFilter, userEdit: userEditFilter, sort: sectionSort,
+            file: selectedFileKey, page: selectedPageID, parent: selectedSectionParentID,
+            folder: selectedFolderID, unfiled: showsUnfiledSections, changes: showChanges)
+    }
+
+    private func invalidateBrowsingData() {
+        filteredModulesCache.removeAll(keepingCapacity: true)
+        visibleFoldersCache = nil; modulesCache = nil; folderReviewCountsCache = nil
+    }
+
+    private func invalidateDerivedData() {
+        invalidateBrowsingData()
+        syncScopesCache = nil; syncScopeIdentityCache = nil; syncIncompleteCountCache = nil
+    }
+
+    private func invalidateChangeStatistics() {
+        unreadChangeCountCache = nil; removedReviewChangesCache = nil; reviewPendingCountCache = nil
+    }
 
     var canCancelSync: Bool { syncStartedAt != nil && !syncCancelling }
     var isTestWorkspace: Bool {
@@ -381,11 +454,14 @@ final class AppModel: ObservableObject {
     }
 
     private var activeSyncScopes: [String: FileFocusScope] {
+        if let cached = syncScopesCache { return cached }
         let keys = Set(state.snapshots.keys).union(settings.focusScopes.keys)
-        return Dictionary(uniqueKeysWithValues: keys.compactMap { key in
+        let result: [String: FileFocusScope] = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
             let scope = settings.focusScopes[key] ?? state.snapshots[key]?.focusScope ?? .all
             return scope.isEmpty ? nil : (key, scope)
         })
+        syncScopesCache = result
+        return result
     }
 
     /// A failed first import still has a saved source/scope and must remain retryable.
@@ -394,13 +470,17 @@ final class AppModel: ObservableObject {
     }
 
     private var syncScopeIdentity: String {
+        if let cached = syncScopeIdentityCache { return cached }
+        derivedDataCacheStatistics.syncScopeBuilds += 1
         let scopes = activeSyncScopes
         let entries = scopes.keys.sorted().map { key -> [String] in
             let scope = scopes[key]!
             return [key, scope.isAll ? "all" : "selected", scope.selectedPageIDs.sorted().joined(separator: ","), scope.selectedRootIDs.sorted().joined(separator: ",")]
         }
         let encoded = (try? JSONEncoder().encode([selectedProjectID] + entries.map { $0.joined(separator: "|") })) ?? Data()
-        return SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+        let result = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+        syncScopeIdentityCache = result
+        return result
     }
 
     var syncStatusRecord: DesignSyncRecord {
@@ -409,10 +489,14 @@ final class AppModel: ObservableObject {
     }
 
     var incompleteSyncFileCount: Int {
-        activeSyncScopes.filter { key, scope in
+        if let cached = syncIncompleteCountCache { return cached }
+        derivedDataCacheStatistics.syncCompletenessBuilds += 1
+        let result = activeSyncScopes.filter { key, scope in
             guard let snapshot = state.snapshots[key] else { return true }
             return !snapshot.isCompleteForScope || !snapshot.canRestrict(to: scope) || state.incompleteSnapshots[key] != nil
         }.count
+        syncIncompleteCountCache = result
+        return result
     }
 
     func saveRequestSettings() {
@@ -836,22 +920,44 @@ final class AppModel: ObservableObject {
         sourceNode(fileKey: change.fileKey, nodeID: change.nodeID) != nil ||
             (change.kind == .removed && state.snapshots[change.fileKey]?.focusScope.isAll == true)
     }
-    var unreadChangeCount: Int { state.changes.filter { isActiveChange($0) && !settings.seenChangeIDs.contains($0.id) }.count }
+    var unreadChangeCount: Int {
+        if let cached = unreadChangeCountCache { return cached }
+        derivedDataCacheStatistics.unreadChangeCountBuilds += 1
+        let result = state.changes.reduce(into: 0) { count, change in
+            if isActiveChange(change) && !settings.seenChangeIDs.contains(change.id) { count += 1 }
+        }
+        unreadChangeCountCache = result
+        return result
+    }
     var pendingRemoteUpdateCount: Int {
         settings.remoteVersions.filter { key, version in
             state.snapshots[key] != nil && (state.snapshots[key]?.version != version || state.snapshots[key]?.isCompleteForScope != true || state.incompleteSnapshots[key] != nil) && settings.focusScopes[key]?.isEmpty != true
         }.count
     }
     var removedReviewChanges: [DesignChange] {
+        if let cached = removedReviewChangesCache { return cached }
+        derivedDataCacheStatistics.removedReviewChangesBuilds += 1
         var seen: Set<String> = []
-        return state.changes.sorted { $0.date > $1.date }.filter { change in
+        let result = state.changes.sorted { $0.date > $1.date }.filter { change in
             let id = "\(change.fileKey):\(change.nodeID)"
             return isActiveChange(change) && change.kind == .removed && sourceNode(fileKey: change.fileKey, nodeID: change.nodeID) == nil &&
                 state.progress[id]?.platforms[DevPlatform.general.rawValue]?.needsReview == true && seen.insert(id).inserted
         }
+        removedReviewChangesCache = result
+        return result
     }
     var removedReviewCount: Int { removedReviewChanges.count }
-    var reviewPendingCount: Int { allModules.filter { platformProgress(for: $0).needsReview }.count + removedReviewCount }
+    var reviewPendingCount: Int {
+        if let cached = reviewPendingCountCache { return cached }
+        derivedDataCacheStatistics.reviewPendingCountBuilds += 1
+        // Sidebar counts cover the entire project and its general progress. A
+        // platform tag filter only changes the displayed list, not this total.
+        let result = allModules.reduce(into: 0) { count, module in
+            if platformProgress(for: module).needsReview { count += 1 }
+        } + removedReviewCount
+        reviewPendingCountCache = result
+        return result
+    }
 
     func showDesignUpdates() {
         selectFile(nil); query = ""; platformFilter = nil; statusFilter = nil; prdAssociationFilter = .all; userEditFilter = .all
@@ -878,8 +984,12 @@ final class AppModel: ObservableObject {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || platformFilter != nil || statusFilter != nil || visibilityFilter != .all || prdAssociationFilter != .all || userEditFilter != .all
     }
     var folderOwnership: [String: String] {
-        SectionFolderBrowsing.ownership(folders: sectionFolders,
+        if let cached = folderOwnershipCache { return cached }
+        derivedDataCacheStatistics.folderOwnershipBuilds += 1
+        let result = SectionFolderBrowsing.ownership(folders: sectionFolders,
             parentByID: sectionLookup.compactMapValues(\.parentSectionID), moduleIDs: Set(allModules.map(\.id)))
+        folderOwnershipCache = result
+        return result
     }
     func folderContaining(_ module: ModuleRecord) -> SectionFolder? {
         let owner = folderOwnership[module.id]
@@ -899,11 +1009,13 @@ final class AppModel: ObservableObject {
         })
     }
     var folderReviewCounts: [String: Int] {
+        if let cached = folderReviewCountsCache { return cached }
         let ownership = folderOwnership
         var counts: [String: Int] = [:]
         for module in allModules where platformProgress(for: module).needsReview && !isUserHidden(module) {
             if let folderID = ownership[module.id] { counts[folderID, default: 0] += 1 }
         }
+        folderReviewCountsCache = counts
         return counts
     }
     func folderReviewCount(_ folder: SectionFolder) -> Int { folderReviewCounts[folder.id, default: 0] }
@@ -914,6 +1026,8 @@ final class AppModel: ObservableObject {
     var folderMatchingModules: [ModuleRecord] { filteredModules(ignoreStatus: isFolderOverview) }
     var visibleFolders: [SectionFolder] {
         guard isFolderOverview else { return [] }
+        let identity = browseQuery
+        if let cached = visibleFoldersCache, cached.query == identity { return cached.folders }
         let owners = folderOwnership
         let matchingIDs = Set(folderMatchingModules.compactMap { owners[$0.id] })
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -925,16 +1039,26 @@ final class AppModel: ObservableObject {
         }
         // Local folders have their own persistent manual order. Section sorting
         // must not silently replace a folder order the user just dragged.
+        visibleFoldersCache = (identity, folders)
         return folders
     }
     var modules: [ModuleRecord] {
+        let identity = browseQuery
+        if let cached = modulesCache, cached.query == identity { return cached.modules }
         let matching = matchingModules
-        guard isFolderOverview else { return matching }
-        let owners = folderOwnership
-        return matching.filter { owners[$0.id] == nil }
+        let result: [ModuleRecord]
+        if isFolderOverview {
+            let owners = folderOwnership
+            result = matching.filter { owners[$0.id] == nil }
+        } else { result = matching }
+        modulesCache = (identity, result)
+        return result
     }
     var matchingModules: [ModuleRecord] { filteredModules() }
     private func filteredModules(ignoreStatus: Bool = false) -> [ModuleRecord] {
+        let identity = browseQuery
+        if let cached = filteredModulesCache[ignoreStatus], cached.query == identity { return cached.modules }
+        derivedDataCacheStatistics.filteredModulesBuilds += 1
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSharedPRD = prdAttachments.contains { $0.isProjectWide }
         let linkedSections = Set(prdAttachments.flatMap(\.sectionIDs))
@@ -974,11 +1098,12 @@ final class AppModel: ObservableObject {
             case .done: return status(for: m) == .done
             }
         }
-        let latest = Dictionary(state.changes.map { ("\($0.fileKey):\($0.nodeID)", $0.date) }, uniquingKeysWith: max)
+        let latest = sectionSort == .recentChanges
+            ? Dictionary(state.changes.map { ("\($0.fileKey):\($0.nodeID)", $0.date) }, uniquingKeysWith: max) : [:]
         let statusOrder = WorkStatus.allCases
         let manualIDs = sectionSort == .manual ? (state.sectionOrganization?.orderedIDs(fallback: visualModuleIDs) ?? visualModuleIDs) : []
         let manualRank = Dictionary(manualIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
-        return matching.sorted { a, b in
+        let result = matching.sorted { a, b in
             switch sectionSort {
             case .manual:
                 let first = manualRank[a.id] ?? Int.max, second = manualRank[b.id] ?? Int.max
@@ -1000,6 +1125,8 @@ final class AppModel: ObservableObject {
             }
             return (sourceOrder[a.id] ?? Int.max) < (sourceOrder[b.id] ?? Int.max)
         }
+        filteredModulesCache[ignoreStatus] = (identity, result)
+        return result
     }
 
     func presentAIOrganization(modules: [ModuleRecord], guidance: String = "", preselectAll: Bool = false) {
@@ -1213,6 +1340,7 @@ final class AppModel: ObservableObject {
     func openSection(_ module: ModuleRecord) { selectedModuleID = module.id }
     func browsableChildSections(for module: ModuleRecord) -> [ModuleRecord] {
         let children = childSections(for: module)
+        guard selectedFolderID != nil || showsUnfiledSections else { return children }
         let owners = folderOwnership
         if let selectedFolderID { return children.filter { owners[$0.id] == selectedFolderID } }
         if showsUnfiledSections { return children.filter { owners[$0.id] == nil } }

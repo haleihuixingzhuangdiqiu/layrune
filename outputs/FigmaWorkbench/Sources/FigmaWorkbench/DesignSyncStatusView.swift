@@ -6,12 +6,13 @@ struct DesignSyncStatusButton: View {
     @EnvironmentObject var model: AppModel
     @State private var presented = false
     var body: some View {
+        let status = model.designSyncPresentation
         Button { presented.toggle() } label: {
-            Label(model.designSyncPresentation.title, systemImage: model.designSyncPresentation.symbol)
+            Label(status.title, systemImage: status.symbol)
                 .lineLimit(2).multilineTextAlignment(.leading)
         }
-        .buttonStyle(.borderless).foregroundStyle(model.designSyncPresentation.needsAttention ? Color.orange : Color.primary)
-        .accessibilityLabel(L10n.tr("同步状态：", "Sync status: ") + model.designSyncPresentation.title)
+        .buttonStyle(.borderless).foregroundStyle(status.needsAttention ? Color.orange : Color.primary)
+        .accessibilityLabel(L10n.tr("同步状态：", "Sync status: ") + status.title)
         .help(L10n.tr("查看同步方式、最近检查与完整同步时间", "See sync mode and last check and complete sync times"))
         .popover(isPresented: $presented, arrowEdge: .top) { DesignSyncStatusDetails() }
     }
@@ -20,8 +21,9 @@ struct DesignSyncStatusButton: View {
 struct DesignSyncStatusDetails: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var model: AppModel
-    private var status: DesignSyncPresentation { model.designSyncPresentation }
     var body: some View {
+        let status = model.designSyncPresentation
+        let record = model.syncStatusRecord
         VStack(alignment: .leading, spacing: 14) {
             Label(status.title, systemImage: status.symbol).font(.headline)
             Text(status.detail).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -30,8 +32,8 @@ struct DesignSyncStatusDetails: View {
             Label(model.requestSettings.backgroundMode.clearTitle, systemImage: "clock").font(.callout.weight(.medium))
             Text(model.requestSettings.backgroundMode.userExplanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
-                timeRow(L10n.tr("最近版本检查", "Last version check"), date: model.syncStatusRecord.lastCheckedAt)
-                timeRow(L10n.tr("最近完整同步", "Last complete sync"), date: model.syncStatusRecord.lastSyncedAt)
+                timeRow(L10n.tr("最近版本检查", "Last version check"), date: record.lastCheckedAt)
+                timeRow(L10n.tr("最近完整同步", "Last complete sync"), date: record.lastSyncedAt)
                 if model.requestSettings.backgroundMode != .manual {
                     if model.hasCredential {
                         timeRow(L10n.tr("下次自动尝试", "Next automatic attempt"), date: model.nextAutomaticSyncAt)

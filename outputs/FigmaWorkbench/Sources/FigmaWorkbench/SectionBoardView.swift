@@ -193,7 +193,9 @@ struct SectionBoardView: View {
                 }
                 .onAppear { viewportWidth = geometry.size.width }
                 .onChange(of: geometry.size.width) { _, width in viewportWidth = width }
-                .onPreferenceChange(SectionBoardFramePreference.self) { targetFrames = $0 }
+                .onPreferenceChange(SectionBoardFramePreference.self) { frames in
+                    if targetFrames != frames { targetFrames = frames }
+                }
                 .overlay {
                     SectionCanvasEvents(coordinates: coordinates,
                         cardFrames: targetFrames.compactMap { switch $0.key { case .card, .folder, .folderCard, .folderEnd: return $0.value; default: return nil } },
@@ -236,12 +238,16 @@ struct SectionBoardView: View {
         .onChange(of: scopeKey) { _, _ in resetSelection() }
         .onChange(of: presentation) { _, _ in resetSelection() }
         .onChange(of: displayed.map(\.id)) { _, ids in
-            selectedIDs.formIntersection(Set(ids))
-            if let drag, !Set(drag.ids).isSubset(of: Set(ids)) { cancelDrag() }
+            let visible = Set(ids)
+            let remaining = selectedIDs.intersection(visible)
+            if selectedIDs != remaining { selectedIDs = remaining }
+            if let drag, !Set(drag.ids).isSubset(of: visible) { cancelDrag() }
         }
         .onChange(of: model.visibleFolders.map(\.id)) { _, ids in
-            selectedFolderIDs.formIntersection(Set(ids))
-            if let folderDrag, !Set(folderDrag.ids).isSubset(of: Set(ids)) { cancelDrag() }
+            let visible = Set(ids)
+            let remaining = selectedFolderIDs.intersection(visible)
+            if selectedFolderIDs != remaining { selectedFolderIDs = remaining }
+            if let folderDrag, !Set(folderDrag.ids).isSubset(of: visible) { cancelDrag() }
         }
         .onDisappear { resetSelection() }
     }
@@ -587,21 +593,24 @@ struct SectionBoardView: View {
     }
     private func updateMarquee(_ point: CGPoint) {
         guard var selection = marquee else { return }
+        guard selection.end != point else { return }
         selection.end = point; marquee = selection
         guard selection.rect.width > 3 || selection.rect.height > 3 else { return }
-        selectionMode = true
+        if !selectionMode { selectionMode = true }
         let visible = Set(visibleModules.map(\.id))
         let enclosed = targetFrames.compactMap { target, rect -> String? in
             if case .card(let id) = target, visible.contains(id), rect.intersects(selection.rect) { return id }
             return nil
         }
-        selectedIDs = selection.baseline.union(enclosed)
+        let selected = selection.baseline.union(enclosed)
+        if selectedIDs != selected { selectedIDs = selected }
         let visibleFolders = Set(model.visibleFolders.map(\.id))
         let folderHits = targetFrames.compactMap { target, rect -> String? in
             if case .folderCard(let id) = target, visibleFolders.contains(id), rect.intersects(selection.rect) { return id }
             return nil
         }
-        selectedFolderIDs = selection.folderBaseline.union(folderHits)
+        let folders = selection.folderBaseline.union(folderHits)
+        if selectedFolderIDs != folders { selectedFolderIDs = folders }
     }
     private func dropTarget(at point: CGPoint, excluding ids: Set<String>, viewport: CGSize) -> SectionBoardDropTarget? {
         SectionDropTargetHitTesting.target(at: point, excluding: ids, frames: targetFrames, viewport: viewport,
