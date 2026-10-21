@@ -634,10 +634,24 @@ struct WorkbenchView: View {
                     }
                 }
                 if hasSourceFilters && !filtersExpanded { activeFilterSummary }
-                DisclosureGroup(isExpanded: $filtersExpanded) {
-                    sourceFilters.padding(.top, 12)
-                } label: {
-                    Text(L10n.tr("筛选与排序", "Filter & sort")).font(.system(size: 14, weight: .medium))
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { filtersExpanded.toggle() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: filtersExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            Text(L10n.tr("筛选与排序", "Filter & sort")).font(.system(size: 14, weight: .medium))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("筛选与排序", "Filter & sort"))
+                    .accessibilityValue(filtersExpanded ? L10n.tr("已展开", "Expanded") : L10n.tr("已收起", "Collapsed"))
+                    if filtersExpanded {
+                        sourceFilters.padding(.top, 12)
+                    }
                 }
             }
         }

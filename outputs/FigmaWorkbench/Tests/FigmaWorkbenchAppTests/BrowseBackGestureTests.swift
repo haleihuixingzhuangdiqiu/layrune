@@ -6,7 +6,7 @@ import FigmaWorkbenchCore
 
 /// No event posting, window presentation, private APIs, or physical input. The
 /// monitor's handler runs against real AppKit view/scroll/responder hierarchies;
-/// only device samples and window activation/sheet state are test doubles.
+/// only device samples and window activation/child/sheet state are test doubles.
 final class BrowseBackGestureTests: XCTestCase {
     @MainActor func testActualSectionBoardObserverFollowsGridLayoutAndExcludesControls() throws {
         let model = syntheticModel()
@@ -151,7 +151,7 @@ final class BrowseBackGestureTests: XCTestCase {
         }
         func event(at point: NSPoint, phase: NSEvent.Phase, x: Double) -> NSEvent {
             ScrollEvent(window: window, point: point, phase: phase, x: x, y: 0,
-                inverted: false, modifiers: [], precise: true, momentum: [])
+                inverted: true, modifiers: [], precise: true, momentum: [])
         }
         deinit {
             MainActor.assumeIsolated { views(BrowseBackGestureView.self).forEach { $0.stop() } }
@@ -172,7 +172,7 @@ final class BrowseBackGestureTests: XCTestCase {
     @MainActor func testAdapterNormalizesDirectionAndConsumesOnlyCommittingSample() {
         for inverted in [false, true] {
             let fixture = Fixture()
-            let delta = inverted ? -35.0 : 35.0
+            let delta = inverted ? 35.0 : -35.0
             let began = fixture.event(.began, x: delta, inverted: inverted)
             let commit = fixture.event(.changed, x: delta, inverted: inverted)
             let remainder = fixture.event(.changed, x: delta, inverted: inverted)
@@ -183,9 +183,203 @@ final class BrowseBackGestureTests: XCTestCase {
         }
     }
 
+    @MainActor func testCompleteCapturedLeftGestureNavigatesOnceIncludingInertia() {
+        // Exact bounded numeric replay from physical-before.json, adapter events
+        // 913785.986048833...913786.297702708: physical LEFT confirmed by user,
+        // inverted=true, precise=true. Includes every sample from began through
+        // momentum ended (non-momentum sum X=226, Y=11). Mirroring and reversing
+        // preference below are fixtures, not additional physical captures.
+        // Replay has no child window. The captured system decoration is tested
+        // separately as pure metadata; no system/private window is instantiated.
+        let samples: [(phase: UInt, momentum: UInt, x: Double, y: Double)] = [
+            (1, 0, 1, 0), (4, 0, 12, 0), (4, 0, 3, 0), (4, 0, 27, 0),
+            (4, 0, 35, 1), (4, 0, 41, 3), (4, 0, 51, 3), (4, 0, 34, 2),
+            (4, 0, 20, 1), (4, 0, 2, 1), (8, 0, 0, 0),
+            (0, 1, 25, 0), (0, 4, 27, 0), (0, 4, 29, 0), (0, 4, 29, 0),
+            (0, 4, 29, 0), (0, 4, 29, 0), (0, 4, 30, 0), (0, 4, 30, 0),
+            (0, 4, 28, 0), (0, 4, 27, 0), (0, 4, 27, 0), (0, 4, 26, 0),
+            (0, 4, 25, 0), (0, 4, 23, 0), (0, 4, 23, 0), (0, 4, 22, 0),
+            (0, 4, 21, 0), (0, 4, 21, 0), (0, 4, 19, 0), (0, 4, 19, 0),
+            (0, 4, 18, 0), (0, 4, 17, 0), (0, 4, 17, 0), (0, 8, 0, 0)
+        ]
+        for inverted in [true, false] {
+            for mirrored in [false, true] {
+                let fixture = Fixture()
+                let sign = (inverted ? 1.0 : -1.0) * (mirrored ? -1.0 : 1.0)
+                var consumed: [Int] = []
+                for (index, sample) in samples.enumerated() {
+                    let event = fixture.event(.init(rawValue: sample.phase),
+                        x: sample.x * sign, y: sample.y * sign, inverted: inverted,
+                        momentum: .init(rawValue: sample.momentum))
+                    XCTAssertNil(fixture.observer.navigationBlockReason(event))
+                    if fixture.observer.handleScroll(event) == nil { consumed.append(index) }
+                }
+                XCTAssertEqual(consumed, mirrored ? [] : [4])
+                XCTAssertEqual(fixture.navigations, mirrored ? 0 : 1)
+            }
+        }
+    }
+
+    func testChildClassifierAllowsOnlyExactCapturedSharingType() {
+        // Metadata from child-window-probe.json, not an instantiated system window.
+        var facts = capturedSharingDecorationFacts
+        XCTAssertEqual(NSWindow.StyleMask.fullSizeContentView.rawValue, 32768)
+        XCTAssertEqual(NSWindow.Level.normal.rawValue, 0)
+        XCTAssertFalse(facts.blocksNavigation)
+        for name in ["NSWindow", "ClickableBorderlessWindow", "NSRemoteWindowSharingWindow",
+                     "NSLocalWindowSharingWindowSubclass", "App.NSLocalWindowSharingWindow", ""] {
+            facts.className = name
+            XCTAssertTrue(facts.blocksNavigation, name)
+        }
+    }
+
+    func testChildClassifierBlocksKnownSharingNameWithAnyChangedCapturedFlag() {
+        let changes: [(String, (inout BrowseBackGestureChildWindowFacts) -> Void)] = [
+            ("key capable", { $0.canBecomeKey = true }),
+            ("key window", { $0.isKeyWindow = true }),
+            ("sheet parent", { $0.hasSheetParent = true }),
+            ("higher level", { $0.level = 1 }),
+            ("lower level", { $0.level = -1 }),
+            ("borderless mask", { $0.styleMask = 0 }),
+            ("additional style bit", { $0.styleMask |= NSWindow.StyleMask.titled.rawValue }),
+            ("other style mask", { $0.styleMask = NSWindow.StyleMask.titled.rawValue })
+        ]
+        for (name, change) in changes {
+            var facts = capturedSharingDecorationFacts
+            change(&facts)
+            XCTAssertTrue(facts.blocksNavigation, name)
+        }
+    }
+
+    func testChildClassifierIgnoresHiddenChildren() {
+        for name in ["NSLocalWindowSharingWindow", "ClickableBorderlessWindow"] {
+            let facts = BrowseBackGestureChildWindowFacts(className: name, isVisible: false,
+                canBecomeKey: true, isKeyWindow: true, hasSheetParent: true, level: 1, styleMask: 0)
+            XCTAssertFalse(facts.blocksNavigation)
+        }
+    }
+
+    private var capturedSharingDecorationFacts: BrowseBackGestureChildWindowFacts {
+        .init(className: "NSLocalWindowSharingWindow", isVisible: true, canBecomeKey: false,
+              isKeyWindow: false, hasSheetParent: false, level: 0, styleMask: 32768)
+    }
+
+    @MainActor func testGenericNonKeyInteractiveAndOtherVisibleChildrenBlockWhileHiddenChildrenDoNot() {
+        for (visible, capable, key, sheet, blocked) in [
+            (true, false, false, false, true),  // Non-key borderless windows can still accept clicks.
+            (false, true, false, false, false), // Hidden interactive child.
+            (true, true, false, false, true),   // Interactive child need not be key yet.
+            (true, false, true, false, true),   // A child already owning keyboard input.
+            (true, false, false, true, true)    // Sheets block independently of key capability.
+        ] {
+            let fixture = Fixture()
+            let child = nonKeyInteractiveChild()
+            child.testIsVisible = visible
+            child.testCanBecomeKey = capable
+            child.testIsKey = key
+            child.testSheetParent = sheet ? fixture.window : nil
+            fixture.window.testChildWindows = [child]
+            let began = fixture.event(.began, x: 35)
+            XCTAssertEqual(fixture.observer.navigationBlockReason(began), blocked ? .childWindow : nil)
+            XCTAssertTrue(fixture.observer.handleScroll(began) === began)
+            fixture.send(.changed, x: 35)
+            XCTAssertEqual(fixture.navigations, blocked ? 0 : 1)
+        }
+    }
+
+    @MainActor func testGenericNonKeyInteractiveChildOpeningDuringGestureCancelsItUntilFreshBegan() throws {
+        let fixture = Fixture()
+        fixture.send(.began, x: 35)
+        let child = nonKeyInteractiveChild()
+        let content = try XCTUnwrap(child.contentView)
+        let button = try XCTUnwrap(content.subviews.first as? NSButton)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertTrue(content.hitTest(NSPoint(x: 40, y: 30)) === button)
+        XCTAssertFalse(child.ignoresMouseEvents)
+        XCTAssertFalse(child.canBecomeKey)
+        XCTAssertFalse(child.isKeyWindow)
+        XCTAssertNil(child.sheetParent)
+        XCTAssertEqual(child.level, .normal)
+        XCTAssertEqual(child.styleMask, .fullSizeContentView)
+        fixture.window.testChildWindows = [child]
+        let changed = fixture.event(.changed, x: 35)
+        XCTAssertEqual(fixture.observer.navigationBlockReason(changed), .childWindow)
+        XCTAssertTrue(fixture.observer.handleScroll(changed) === changed)
+        fixture.window.testChildWindows = nil
+        fixture.send(.changed, x: 100)
+        XCTAssertEqual(fixture.navigations, 0)
+        fixture.send(.ended, x: 0)
+        fixture.send(.began, x: 70)
+        XCTAssertEqual(fixture.navigations, 1)
+    }
+
+    @MainActor private func nonKeyInteractiveChild() -> TestWindow {
+        let child = TestWindow()
+        child.testIsVisible = true
+        child.testCanBecomeKey = false
+        child.testIsKey = false
+        child.level = .normal
+        child.styleMask = .fullSizeContentView
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let button = NSButton(title: "Child action", target: nil, action: nil)
+        button.frame = NSRect(x: 10, y: 10, width: 150, height: 40)
+        content.addSubview(button)
+        child.contentView = content
+        return child
+    }
+
+    @MainActor func testZeroDeltaBeganAfterPreflightAccumulatesSmallChangedSamples() {
+        // Synthetic small samples use the sign established by the physical
+        // capture; mayBegin/zero began must still accumulate exactly 64 + 1.
+        for inverted in [false, true] {
+            let fixture = Fixture()
+            let sign = inverted ? 1.0 : -1.0
+            for phase: NSEvent.Phase in [.mayBegin, .began] {
+                let event = fixture.event(phase, x: 0, inverted: inverted)
+                XCTAssertTrue(fixture.observer.handleScroll(event) === event)
+            }
+            for x in [1.0, 4, 8, 13, 18, 20] {
+                let event = fixture.event(.changed, x: x * sign, y: sign, inverted: inverted)
+                XCTAssertTrue(fixture.observer.handleScroll(event) === event)
+            }
+            XCTAssertEqual(fixture.navigations, 0)
+            XCTAssertNil(fixture.observer.handleScroll(fixture.event(.changed, x: sign, inverted: inverted)))
+            fixture.send(.changed, x: 100)
+            fixture.send(.ended, x: 0)
+            fixture.send([], x: 100, momentum: .began)
+            fixture.send([], x: 100, momentum: .changed)
+            XCTAssertEqual(fixture.navigations, 1)
+        }
+    }
+
+    @MainActor func testClearingActiveSearchFieldEditorStillProtectsEditingUntilFocusLeaves() throws {
+        let fixture = Fixture()
+        let search = NSSearchField(frame: NSRect(x: 310, y: 300, width: 170, height: 24))
+        fixture.content.addSubview(search)
+        search.stringValue = "Synthetic search"
+        XCTAssertTrue(fixture.window.makeFirstResponder(search))
+        let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+        XCTAssertTrue(fixture.window.firstResponder === editor)
+        search.stringValue = ""
+        XCTAssertTrue(fixture.window.firstResponder === editor)
+        let began = fixture.event(.began, x: 0)
+        XCTAssertEqual(fixture.observer.navigationBlockReason(began), .textFocus)
+        XCTAssertTrue(fixture.observer.handleScroll(began) === began)
+        fixture.send(.changed, x: 100)
+        XCTAssertEqual(fixture.navigations, 0)
+        // Resigning editing mid-gesture cannot turn the rejected scroll into back.
+        XCTAssertTrue(fixture.window.makeFirstResponder(nil))
+        fixture.send(.changed, x: 100)
+        XCTAssertEqual(fixture.navigations, 0)
+        fixture.send(.ended, x: 0)
+        fixture.send(.began, x: 0)
+        fixture.send(.changed, x: 70)
+        XCTAssertEqual(fixture.navigations, 1)
+    }
+
     @MainActor func testAdapterRejectsRightAndVerticalGesturesUnderBothInversionSettings() {
         for inverted in [false, true] {
-            let sign = inverted ? -1.0 : 1.0
+            let sign = inverted ? 1.0 : -1.0
             for (x, y) in [(-35.0, 0.0), (35.0, 50.0), (35.0, -50.0)] {
                 let fixture = Fixture()
                 let began = fixture.event(.began, x: x * sign, y: y * sign, inverted: inverted)
@@ -394,7 +588,7 @@ final class BrowseBackGestureTests: XCTestCase {
             observer.navigate = { [weak self] in self?.navigations += 1 }
         }
 
-        func event(_ phase: NSEvent.Phase, x: Double, y: Double = 0, inverted: Bool = false,
+        func event(_ phase: NSEvent.Phase, x: Double, y: Double = 0, inverted: Bool = true,
                    point: NSPoint? = nil, window: NSWindow? = nil,
                    modifiers: NSEvent.ModifierFlags = [], precise: Bool = true,
                    momentum: NSEvent.Phase = []) -> NSEvent {
@@ -415,9 +609,15 @@ final class BrowseBackGestureTests: XCTestCase {
 
     @MainActor private final class TestWindow: NSWindow {
         var testIsKey = true
+        var testIsVisible = false
+        var testCanBecomeKey = false
+        var testChildWindows: [NSWindow]?
         var testSheetParent: NSWindow?
         var testAttachedSheet: NSWindow?
         override var isKeyWindow: Bool { testIsKey }
+        override var isVisible: Bool { testIsVisible }
+        override var canBecomeKey: Bool { testCanBecomeKey }
+        override var childWindows: [NSWindow]? { testChildWindows }
         override var sheetParent: NSWindow? { testSheetParent }
         override var attachedSheet: NSWindow? { testAttachedSheet }
         init() {

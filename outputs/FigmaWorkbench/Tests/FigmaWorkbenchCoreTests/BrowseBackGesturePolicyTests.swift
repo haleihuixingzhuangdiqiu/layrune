@@ -48,7 +48,7 @@ final class BrowseBackGesturePolicyTests: XCTestCase {
     }
     func testLiteralLeftAndRightRemainTheSameUnderEitherNaturalScrollPreference() {
         for inverted in [false, true] {
-            let leftSample = inverted ? -35.0 : 35.0
+            let leftSample = inverted ? 35.0 : -35.0
             var left = BrowseBackGesturePolicy()
             XCTAssertFalse(left.receiveScroll(phase: .began, deltaX: leftSample, deltaY: 0, directionInverted: inverted, precise: true, momentum: false, allowed: true))
             XCTAssertTrue(left.receiveScroll(phase: .changed, deltaX: leftSample, deltaY: 0, directionInverted: inverted, precise: true, momentum: false, allowed: true))

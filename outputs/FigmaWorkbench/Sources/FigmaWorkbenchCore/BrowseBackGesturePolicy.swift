@@ -1,7 +1,7 @@
 import Foundation
 
-/// Raw device wheel coordinates: positive X is physical left. AppKit's natural
-/// scrolling inversion is undone by the adapter before samples reach this policy.
+/// Direction-normalized finger coordinates: positive X is physical left.
+/// receiveScroll translates AppKit's preference-dependent scroll deltas.
 public struct BrowseBackGesturePolicy {
     public enum Phase { case began, changed, ended, cancelled, other }
     private var tracking = false
@@ -19,12 +19,13 @@ public struct BrowseBackGesturePolicy {
         ownsEvent && isKeyWindow && (!isSheet || supportsDetailSheet) && !hasChildWindow && !hasModalWindow
     }
 
-    /// NSEvent scroll deltas are preference-dependent. Undo that inversion so
+    /// A confirmed physical left swipe has positive scrollingDeltaX with natural
+    /// scrolling enabled (directionInverted). Reverse the non-natural deltas so
     /// the same finger direction has the same meaning with either preference.
     public mutating func receiveScroll(phase: Phase, deltaX: Double, deltaY: Double,
                                        directionInverted: Bool, precise: Bool,
                                        momentum: Bool, allowed: Bool) -> Bool {
-        let sign = directionInverted ? -1.0 : 1.0
+        let sign = directionInverted ? 1.0 : -1.0
         return receive(phase: phase, physicalX: deltaX * sign, physicalY: deltaY * sign,
                        precise: precise, momentum: momentum, allowed: allowed)
     }

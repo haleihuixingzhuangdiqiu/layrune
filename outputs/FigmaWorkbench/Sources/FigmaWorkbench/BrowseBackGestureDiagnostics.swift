@@ -12,6 +12,12 @@ struct BrowseBackGestureDiagnosticBuffer: Encodable {
         let attached: Bool, monitorRegistered: Bool, enabled: Bool, isHidden: Bool, hiddenByAncestor: Bool, windowKey: Bool
         let bounds: [Double]
         let firstResponderClass: String?
+        var childWindows: [ChildWindow] = []
+    }
+    struct ChildWindow: Encodable {
+        let className: String
+        let styleMask: UInt, level: Int
+        let visible: Bool, ignoresMouseEvents: Bool, canBecomeKey: Bool, isKey: Bool, isSheet: Bool
     }
     struct Sample: Encodable {
         enum Source: String, Encodable { case app, adapter, start, stop, registration }
@@ -109,11 +115,21 @@ struct BrowseBackGestureDiagnosticBuffer: Encodable {
     }
     func captureAdapter(_ event: NSEvent, view: BrowseBackGestureView, gate: String?, recognized: Bool) {
         guard isActive else { return }
-        buffer.append(.init(source: .adapter, event: Self.scalars(event), observer: view.diagnosticSnapshot,
+        buffer.append(.init(source: .adapter, event: Self.scalars(event), observer: observerSnapshot(view),
                             gate: gate ?? "eligible", recognized: recognized))
     }
     private func snapshot(_ view: BrowseBackGestureView, source: BrowseBackGestureDiagnosticBuffer.Sample.Source) {
-        buffer.append(.init(source: source, event: nil, observer: view.diagnosticSnapshot))
+        buffer.append(.init(source: source, event: nil, observer: observerSnapshot(view)))
+    }
+    private func observerSnapshot(_ view: BrowseBackGestureView) -> BrowseBackGestureDiagnosticBuffer.Observer {
+        var snapshot = view.diagnosticSnapshot
+        snapshot.childWindows = (view.window?.childWindows ?? []).prefix(8).map { window in
+            .init(className: String(NSStringFromClass(type(of: window)).prefix(160)),
+                  styleMask: window.styleMask.rawValue, level: window.level.rawValue,
+                  visible: window.isVisible, ignoresMouseEvents: window.ignoresMouseEvents,
+                  canBecomeKey: window.canBecomeKey, isKey: window.isKeyWindow, isSheet: window.sheetParent != nil)
+        }
+        return snapshot
     }
     private static func scalars(_ event: NSEvent) -> BrowseBackGestureDiagnosticBuffer.Event {
         let scroll = event.type == .scrollWheel

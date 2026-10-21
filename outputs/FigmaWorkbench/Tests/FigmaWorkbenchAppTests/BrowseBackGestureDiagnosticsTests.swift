@@ -41,9 +41,12 @@ final class BrowseBackGestureDiagnosticsTests: XCTestCase {
 
     func testEncodedFileCapPreservesCountsAndObserverSchema() throws {
         var buffer = BrowseBackGestureDiagnosticBuffer()
-        let observer = BrowseBackGestureDiagnosticBuffer.Observer(attached: true, monitorRegistered: true, enabled: true,
+        var observer = BrowseBackGestureDiagnosticBuffer.Observer(attached: true, monitorRegistered: true, enabled: true,
             isHidden: false, hiddenByAncestor: false, windowKey: true, bounds: [0, 0, 1040, 680],
             firstResponderClass: String(repeating: "C", count: 160))
+        observer.childWindows = Array(repeating: .init(className: String(repeating: "W", count: 160),
+            styleMask: 0, level: 0, visible: true, ignoresMouseEvents: false,
+            canBecomeKey: false, isKey: false, isSheet: false), count: 8)
         for i in 0..<500 {
             buffer.append(.init(source: .adapter, event: event(timestamp: Double(i)), observer: observer,
                                 gate: "outsideViewport", recognized: false))
@@ -56,7 +59,10 @@ final class BrowseBackGestureDiagnosticsTests: XCTestCase {
         XCTAssertEqual(samples.count + dropped, 500)
         XCTAssertGreaterThan(dropped, 0, "Exercise the encoded-size cap independently of the sample cap")
         let snapshot = try XCTUnwrap(samples.last?["observer"] as? [String: Any])
-        XCTAssertEqual(Set(snapshot.keys), ["attached", "monitorRegistered", "enabled", "isHidden", "hiddenByAncestor", "windowKey", "bounds", "firstResponderClass"])
+        XCTAssertEqual(Set(snapshot.keys), ["attached", "monitorRegistered", "enabled", "isHidden", "hiddenByAncestor", "windowKey", "bounds", "firstResponderClass", "childWindows"])
+        let children = try XCTUnwrap(snapshot["childWindows"] as? [[String: Any]])
+        XCTAssertEqual(children.count, 8)
+        XCTAssertEqual(Set(try XCTUnwrap(children.first).keys), ["className", "styleMask", "level", "visible", "ignoresMouseEvents", "canBecomeKey", "isKey", "isSheet"])
         XCTAssertEqual((json["counts"] as? [String: Int])?["adapter.scrollWheel"], 500)
     }
 

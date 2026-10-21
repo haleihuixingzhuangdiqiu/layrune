@@ -29,6 +29,31 @@ struct BrowseBackGesture: NSViewRepresentable {
     static func dismantleNSView(_ view: BrowseBackGestureView, coordinator: ()) { view.stop() }
 }
 
+/// Pure classification of facts read from an existing child window. Visible
+/// children block by default; only the exact observed sharing decoration passes.
+struct BrowseBackGestureChildWindowFacts {
+    var className: String
+    var isVisible: Bool
+    var canBecomeKey: Bool
+    var isKeyWindow: Bool
+    var hasSheetParent: Bool
+    var level: Int
+    var styleMask: UInt
+
+    var blocksNavigation: Bool {
+        guard isVisible else { return false }
+        // This deliberately replaces the broad non-key exemption. Inspecting an
+        // existing object's runtime name does not call or construct a private
+        // API. The brittle OS name/flags fail closed if changed; remote sharing
+        // windows and all other types have no exception. 32768 is the captured
+        // exact fullSizeContentView mask, not a test for merely containing it.
+        let isObservedSharingDecoration = className == "NSLocalWindowSharingWindow"
+            && !canBecomeKey && !isKeyWindow && !hasSheetParent
+            && level == 0 && styleMask == 32768
+        return !isObservedSharingDecoration
+    }
+}
+
 final class BrowseBackGestureView: NSView {
     var enabled = false
     var supportsDetailSheet = false
@@ -82,7 +107,14 @@ final class BrowseBackGestureView: NSView {
         guard enabled else { return .disabled }
         guard !isHiddenOrHasHiddenAncestor else { return .hidden }
         guard let window, window === event.window else { return .foreignWindow }
-        let hasChildWindow = window.attachedSheet != nil || window.childWindows?.contains(where: { $0.isVisible }) == true
+        // Attached sheets always block, even if not present in childWindows.
+        let hasChildWindow = window.attachedSheet != nil || window.childWindows?.contains(where: { child in
+            BrowseBackGestureChildWindowFacts(
+                className: NSStringFromClass(type(of: child)), isVisible: child.isVisible,
+                canBecomeKey: child.canBecomeKey, isKeyWindow: child.isKeyWindow,
+                hasSheetParent: child.sheetParent != nil, level: child.level.rawValue,
+                styleMask: child.styleMask.rawValue).blocksNavigation
+        }) == true
         if !BrowseBackGesturePolicy.allowsWindow(ownsEvent: true, isKeyWindow: window.isKeyWindow,
             isSheet: window.sheetParent != nil, supportsDetailSheet: supportsDetailSheet,
             hasChildWindow: hasChildWindow, hasModalWindow: NSApp.modalWindow != nil) {
