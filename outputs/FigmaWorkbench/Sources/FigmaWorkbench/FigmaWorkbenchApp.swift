@@ -131,6 +131,7 @@ private struct FigmanCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: AppModel
     @ObservedObject var watch: WatchController
+    @ObservedObject private var gestureDiagnostics = BrowseBackGestureDiagnostics.shared
 
     private func revealMain(_ action: () -> Void) {
         openWindow(id: "main")
@@ -156,6 +157,13 @@ private struct FigmanCommands: Commands {
             Button(L10n.tr("订阅与通知…", "Subscriptions & notifications…")) { revealMain { watch.managerPresented = true } }
         }
         CommandGroup(replacing: .help) {
+            Button(gestureDiagnostics.isActive ? "停止返回手势诊断" : "开始返回手势诊断（5 分钟）") {
+                if gestureDiagnostics.isActive { gestureDiagnostics.stop() }
+                else {
+                    gestureDiagnostics.start(directory: model.dataRootDirectory) { model.infoMessage = $0 }
+                }
+            }
+            Divider()
             Button(L10n.tr("使用教程", "User guide")) {
                 openWindow(id: "tutorial")
                 NSApp.activate(ignoringOtherApps: true)

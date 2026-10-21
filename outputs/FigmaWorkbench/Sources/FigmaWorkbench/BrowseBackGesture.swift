@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import FigmaWorkbenchCore
-import OSLog
 
 extension View {
     /// Attach to the browsing viewport, after its size is resolved. Toolbars,
@@ -36,23 +35,29 @@ final class BrowseBackGestureView: NSView {
     var navigate: (() -> Void)?
     private var monitor: Any?
     private var policy = BrowseBackGesturePolicy()
-    #if DEBUG
-    private static let diagnosticsEnabled = ProcessInfo.processInfo.environment["LAYRUNE_GESTURE_DIAGNOSTICS"] == "1"
-    private static let diagnosticLog = Logger(subsystem: "local.layrune", category: "BrowseBackGesture")
-    #endif
+    var diagnosticSnapshot: BrowseBackGestureDiagnosticBuffer.Observer {
+        .init(attached: window != nil, monitorRegistered: monitor != nil, enabled: enabled,
+              isHidden: isHidden, hiddenByAncestor: isHiddenOrHasHiddenAncestor, windowKey: window?.isKeyWindow ?? false,
+              bounds: [bounds.origin.x, bounds.origin.y, bounds.width, bounds.height],
+              firstResponderClass: window?.firstResponder.map { String(NSStringFromClass(type(of: $0)).prefix(160)) })
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() {
         stop()
-        guard window != nil else { return }
+        guard window != nil else { BrowseBackGestureDiagnostics.shared.register(self); return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
             return self.handleScroll(event)
         }
+        BrowseBackGestureDiagnostics.shared.register(self)
     }
     /// Shared by the local monitor and direct, window-local AppKit tests. Tests
     /// need not post generated input into the application or the global queue.
     func handleScroll(_ event: NSEvent) -> NSEvent? {
-        guard let window, window === event.window else { return event }
+        guard let window, window === event.window else {
+            BrowseBackGestureDiagnostics.shared.captureAdapter(event, view: self, gate: "foreignWindow", recognized: false)
+            return event
+        }
         let phase: BrowseBackGesturePolicy.Phase
         if event.phase.contains(.began) { phase = .began }
         else if event.phase.contains(.cancelled) { phase = .cancelled }
@@ -65,16 +70,7 @@ final class BrowseBackGestureView: NSView {
             directionInverted: event.isDirectionInvertedFromDevice,
             precise: event.hasPreciseScrollingDeltas, momentum: !event.momentumPhase.isEmpty,
             allowed: block == nil)
-        #if DEBUG
-        if Self.diagnosticsEnabled {
-            // Deliberately scalars/enums only: no window titles, project data,
-            // responder contents, authentication state or persistent file output.
-            let reason = block?.rawValue ?? "eligible"
-            let physicalX = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? -1 : 1)
-            let physicalY = event.scrollingDeltaY * (event.isDirectionInvertedFromDevice ? -1 : 1)
-            Self.diagnosticLog.debug("phase=\(event.phase.rawValue) momentum=\(event.momentumPhase.rawValue) precise=\(event.hasPreciseScrollingDeltas) inverted=\(event.isDirectionInvertedFromDevice) x=\(physicalX) y=\(physicalY) width=\(self.bounds.width) height=\(self.bounds.height) gate=\(reason, privacy: .public) commit=\(recognized)")
-        }
-        #endif
+        BrowseBackGestureDiagnostics.shared.captureAdapter(event, view: self, gate: block?.rawValue, recognized: recognized)
         if recognized { navigate?(); return nil }
         return event
     }
@@ -114,6 +110,7 @@ final class BrowseBackGestureView: NSView {
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         policy = .init()
+        BrowseBackGestureDiagnostics.shared.register(self)
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
