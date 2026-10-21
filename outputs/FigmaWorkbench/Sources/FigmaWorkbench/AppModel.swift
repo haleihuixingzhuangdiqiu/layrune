@@ -952,8 +952,9 @@ final class AppModel: ObservableObject {
     var reviewPendingCount: Int {
         if let cached = reviewPendingCountCache { return cached }
         derivedDataCacheStatistics.reviewPendingCountBuilds += 1
-        // Sidebar counts cover the entire project and its general progress. A
-        // platform tag filter only changes the displayed list, not this total.
+        // Count loaded sections in the active source scope, including local and
+        // source-hidden sections, plus proven removals. Retained progress for
+        // unloaded/out-of-scope sources is not an actionable review item here.
         let result = allModules.reduce(into: 0) { count, module in
             if platformProgress(for: module).needsReview { count += 1 }
         } + removedReviewCount
@@ -968,7 +969,7 @@ final class AppModel: ObservableObject {
     func showReviewQueue() {
         selectFile(nil); query = ""; platformFilter = nil; statusFilter = nil; prdAssociationFilter = .all; userEditFilter = .all
         visibilityFilter = .all; filter = .needsReview; showChanges = false
-        if !allModules.contains(where: { platformProgress(for: $0).needsReview }) && removedReviewCount > 0 { showChanges = true }
+        if modules.isEmpty && removedReviewCount > 0 { showChanges = true }
     }
     func markChangesRead() {
         guard !isBusy, !storageFailure else { return }
@@ -1090,7 +1091,14 @@ final class AppModel: ObservableObject {
         let folderIDs = selectedFolder.map { visibleFolderRoots($0, owners: owners) }
         let folderTitles = Dictionary(sectionFolders.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         let matching = allModules.filter { m in
-            guard filter == .hidden ? excludedModuleIDs.contains(m.id) : !isUserHidden(m) else { return false }
+            // The project review entry must expose every loaded pending item
+            // counted by its badge without changing persistent hidden records.
+            // Folder review keeps its existing explicitly scoped visible queue.
+            if filter == .hidden {
+                guard excludedModuleIDs.contains(m.id) else { return false }
+            } else if filter != .needsReview || hasFolderScope {
+                guard !isUserHidden(m) else { return false }
+            }
             if let selectedFolderID {
                 guard hasSectionCriteria || filter != .all || selectedSectionParentID != nil ? owners[m.id] == selectedFolderID : folderIDs?.contains(m.id) == true else { return false }
             }

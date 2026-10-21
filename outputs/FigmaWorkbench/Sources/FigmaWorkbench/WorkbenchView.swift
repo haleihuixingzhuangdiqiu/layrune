@@ -13,6 +13,7 @@ struct WorkbenchView: View {
     @State private var projectManagerStartsWithNewProject = false
     @State private var filtersExpanded = false
     @State private var destination: WorkbenchDestination = .designs
+    @State private var expandedSourceFileKeys: Set<String> = []
 
     var body: some View {
         NavigationSplitView {
@@ -232,29 +233,51 @@ struct WorkbenchView: View {
                         Text(L10n.tr("导入后在这里按页面浏览", "Browse imported designs by page here")).font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 8)
                     }
                     ForEach(model.sources) { source in
-                        DisclosureGroup {
+                        let expansionKey = model.selectedProjectID + ":" + source.fileKey
+                        let selected = destination == .designs && !model.showChanges && !model.hasFolderScope && model.selectedFileKey == source.fileKey && model.selectedPageID == nil && model.selectedSectionParentID == nil
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expandedSourceFileKeys.contains(expansionKey) },
+                            set: { value in
+                                if value { expandedSourceFileKeys.insert(expansionKey) }
+                                else { expandedSourceFileKeys.remove(expansionKey) }
+                            }
+                        )) {
                             Button {
                                 destination = .designs
-                                model.filter = .all; model.selectedSectionParentID = nil
+                                model.filter = .all
                                 model.selectFile(source.fileKey)
                             } label: {
-                                sidebarRow(L10n.tr("全部页面", "All pages"), icon: "square.stack", selected: destination == .designs && !model.showChanges && model.selectedFileKey == source.fileKey && model.selectedPageID == nil)
+                                sidebarRow(L10n.tr("全部页面", "All pages"), icon: "square.stack", selected: selected)
                             }.buttonStyle(.plain)
                             ForEach(source.pages) { page in
                                 Button {
                                     destination = .designs
-                                    model.filter = .all; model.selectedSectionParentID = nil
                                     model.selectPage(page.id, fileKey: source.fileKey)
                                 } label: {
                                     sidebarRow(page.name, icon: "doc", selected: destination == .designs && !model.showChanges && model.selectedFileKey == source.fileKey && model.selectedPageID == page.id)
                                 }.buttonStyle(.plain).help(page.name)
                             }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(source.name).font(.system(size: 14, weight: .medium)).lineLimit(2)
-                                Text(L10n.tr("\(source.pages.count) 页", "\(source.pages.count) pages") + " · " + (source.isComplete ? L10n.tr("已缓存", "Cached") : source.isCompleteForScope ? L10n.tr("所选范围已缓存", "Selected scope cached") : L10n.tr("部分读取", "Partially loaded")))
-                                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                            }.padding(.vertical, 6)
+                            Button {
+                                destination = .designs
+                                model.filter = .all
+                                model.selectFile(source.fileKey)
+                                expandedSourceFileKeys.insert(expansionKey)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(source.name).font(.system(size: 14, weight: .medium)).lineLimit(2)
+                                    Text(L10n.tr("\(source.pages.count) 页", "\(source.pages.count) pages") + " · " + (source.isComplete ? L10n.tr("已缓存", "Cached") : source.isCompleteForScope ? L10n.tr("所选范围已缓存", "Selected scope cached") : L10n.tr("部分读取", "Partially loaded")))
+                                        .font(.system(size: 12)).foregroundStyle(selected ? FigmanStyle.selectionText : Color.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 9).padding(.horizontal, 10)
+                                .foregroundStyle(selected ? FigmanStyle.selectionText : Color.primary)
+                                .background(selected ? FigmanStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(L10n.tr("\(source.name)，全部页面", "\(source.name), all pages"))
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .help(L10n.tr("查看全部页面并展开页面列表", "Show all pages and expand the page list"))
                         }
                     }
                 }

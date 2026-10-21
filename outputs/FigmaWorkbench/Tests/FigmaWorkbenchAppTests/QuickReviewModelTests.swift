@@ -15,7 +15,7 @@ final class QuickReviewModelTests: XCTestCase {
         if let directory { try FileManager.default.removeItem(at: directory) }
     }
 
-    @MainActor private func fixture() async throws -> AppModel {
+    @MainActor private func fixture(scope: FileFocusScope? = nil, withRemoval: Bool = false) async throws -> AppModel {
         let projects = ProjectStore(root: directory)
         let catalog = try projects.bootstrap()
         let project = try projects.directory(for: catalog.selectedProjectID)
@@ -31,12 +31,21 @@ final class QuickReviewModelTests: XCTestCase {
                 SourceNode(id: "other", name: "Other folder", type: "SECTION", pageID: "page", parentID: "page")
             ], isComplete: true, origin: "synthetic test")
         try Importer.prepare(&snapshot)
+        if let scope { snapshot = try snapshot.restricted(to: scope) }
         var state = WorkspaceState(); try state.apply(snapshot: snapshot)
         for node in ["a", "c", "child", "hidden", "other"] {
             state.progress[id(node)] = ModuleProgress(platforms: ["general": PlatformProgress(status: .done, baselineHash: "old", needsReview: true)], notes: "Preserve " + node)
         }
         state.progress[id("b")] = ModuleProgress(platforms: ["general": PlatformProgress(status: .blocked)])
         state.progress["unknown"] = ModuleProgress(platforms: ["general": PlatformProgress(needsReview: true)])
+        if withRemoval {
+            state.progress[id("removed")] = ModuleProgress(platforms: ["general": PlatformProgress(needsReview: true)])
+            state.changes = [
+                .init(fileKey: "review", nodeID: "removed", moduleName: "Removed fixture", kind: .removed, summary: "Removed"),
+                .init(fileKey: "unloaded", nodeID: "missing", moduleName: "Unloaded fixture", kind: .removed, summary: "Outside active sources")
+            ]
+            state.progress["unloaded:missing"] = ModuleProgress(platforms: ["general": PlatformProgress(needsReview: true)])
+        }
         try WorkspaceStore(directory: project).save(state)
         let folders = SectionFolderStore(directory: project)
         _ = try folders.create(title: "Primary", sectionIDs: [id("parent")])
@@ -45,6 +54,79 @@ final class QuickReviewModelTests: XCTestCase {
         await model.start()
         XCTAssertTrue(model.isTestWorkspace); XCTAssertNil(model.errorMessage)
         return model
+    }
+
+    @MainActor func testReviewEntryIncludesHiddenNestedAndFiledPendingWithoutChangingSavedState() async throws {
+        let model = try await fixture()
+        model.excludedModuleIDs = [id("parent"), id("hidden"), id("a"), id("c"), id("other")]
+        let progress = model.state.progress, hidden = model.excludedModuleIDs, folders = model.sectionFolders
+        let saved = try Data(contentsOf: model.projectDirectory.appendingPathComponent("workspace.json"))
+        model.selectedFolderID = folders.first?.id
+        model.showsUnfiledSections = true
+        model.selectedFileKey = "another-file"; model.selectedPageID = "another-page"
+        model.selectedSectionParentID = id("parent"); model.selectedModuleID = id("child")
+        model.query = "no match"; model.platformFilter = "ios"; model.statusFilter = .blocked
+        model.visibilityFilter = .visible; model.prdAssociationFilter = .linked; model.userEditFilter = .unedited
+        model.showChanges = true
+        XCTAssertEqual(model.reviewPendingCount, 5)
+        model.showReviewQueue()
+        XCTAssertEqual(Set(model.modules.map(\.id)), Set(["a", "c", "child", "hidden", "other"].map(id)))
+        XCTAssertEqual(model.modules.count, model.reviewPendingCount)
+        XCTAssertTrue(model.visibleFolders.isEmpty); XCTAssertFalse(model.showChanges)
+        XCTAssertFalse(model.hasSectionCriteria); XCTAssertFalse(model.hasFolderScope)
+        XCTAssertNil(model.selectedFileKey); XCTAssertNil(model.selectedPageID)
+        XCTAssertNil(model.selectedSectionParentID); XCTAssertNil(model.selectedModuleID)
+        XCTAssertEqual(model.state.progress, progress); XCTAssertEqual(model.excludedModuleIDs, hidden)
+        XCTAssertEqual(model.sectionFolders, folders)
+        XCTAssertEqual(try Data(contentsOf: model.projectDirectory.appendingPathComponent("workspace.json")), saved)
+        model.query = "Nested"
+        XCTAssertEqual(model.modules.map(\.id), [id("child")], "Later user filters may narrow the queue, including inherited-hidden matches")
+        model.query = ""
+        model.filter = .all
+        XCTAssertEqual(model.modules.map(\.id), [id("b")], "Review navigation must not unhide sections for normal browsing")
+    }
+
+    @MainActor func testReviewEntryCountsOnlyLoadedScopeAndActiveRemovals() async throws {
+        let model = try await fixture(scope: .selected(pageIDs: [], rootIDs: ["a"]), withRemoval: true)
+        model.excludedModuleIDs = [id("a")]
+        XCTAssertEqual(model.reviewPendingCount, 1, "Unloaded progress and unproven removals outside full-file coverage are retained but not counted")
+        XCTAssertEqual(model.removedReviewCount, 0)
+        model.showReviewQueue()
+        XCTAssertEqual(model.modules.map(\.id), [id("a")])
+        XCTAssertFalse(model.showChanges)
+        XCTAssertTrue(model.state.progress[id("child")]?.platforms["general"]?.needsReview == true)
+        XCTAssertTrue(model.state.progress["unloaded:missing"]?.platforms["general"]?.needsReview == true)
+    }
+
+    @MainActor func testRemovalOnlyReviewEntryOpensActionableChangesInsteadOfEmptyCards() async throws {
+        let model = try await fixture(withRemoval: true)
+        model.showReviewQueue()
+        XCTAssertFalse(model.showChanges)
+        XCTAssertEqual(model.reviewPendingCount, model.modules.count + model.removedReviewCount)
+        for module in model.allModules { model.state.progress[module.id]?.platforms["general"]?.needsReview = false }
+        model.query = "no match"; model.selectedFileKey = "another-file"
+        XCTAssertEqual(model.reviewPendingCount, 1)
+        model.showReviewQueue()
+        XCTAssertTrue(model.showChanges); XCTAssertTrue(model.modules.isEmpty)
+        XCTAssertEqual(model.removedReviewChanges.map(\.nodeID), ["removed"])
+        XCTAssertTrue(model.changes.contains { $0.id == model.removedReviewChanges.first?.id })
+        XCTAssertEqual(model.query, ""); XCTAssertNil(model.selectedFileKey)
+    }
+
+    @MainActor func testFileSelectionResetsPageParentAndFolderScopeWithoutEditingProgress() async throws {
+        let model = try await fixture()
+        let before = model.state.progress
+        model.selectedFolderID = model.sectionFolders.first?.id; model.showsUnfiledSections = true
+        model.selectedPageID = "other-page"; model.selectedSectionParentID = id("parent")
+        model.selectedModuleID = id("child"); model.showChanges = true
+        model.selectFile("review")
+        XCTAssertEqual(model.selectedFileKey, "review"); XCTAssertNil(model.selectedPageID)
+        XCTAssertNil(model.selectedSectionParentID); XCTAssertNil(model.selectedModuleID)
+        XCTAssertFalse(model.hasFolderScope); XCTAssertFalse(model.showChanges)
+        XCTAssertEqual(Set(model.modules.map(\.nodeID)), ["a", "b", "c", "parent", "other"])
+        model.selectPage("page", fileKey: "review")
+        XCTAssertEqual(model.selectedPageID, "page"); XCTAssertEqual(model.selectedFileKey, "review")
+        XCTAssertEqual(model.state.progress, before)
     }
 
     @MainActor func testBatchReviewHonorsSelectionVisibilityAndPendingOnlyThenUndo() async throws {
