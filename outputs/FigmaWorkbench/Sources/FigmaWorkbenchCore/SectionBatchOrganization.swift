@@ -16,6 +16,7 @@ public struct SectionOrganizationState: Codable, Equatable, Sendable {
 
 public enum SectionBatchOperation: Sendable {
     case status(WorkStatus), starred(Bool), platformTag(String, Bool)
+    case acknowledge(needsWork: Bool)
     case reorder(beforeID: String?)
     case move(WorkStatus, beforeID: String?)
 }
@@ -65,13 +66,19 @@ public enum SectionBatchOrganization {
                              to state: inout WorkspaceState) throws -> SectionBatchUndo? {
         let records = Dictionary(state.modules.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let requested = Set(ids)
-        let selected = SectionOrganizationState.unique(visibleIDs).filter { requested.contains($0) && records[$0] != nil }
+        let selected = SectionOrganizationState.unique(visibleIDs).filter { id in
+            guard requested.contains(id), records[id] != nil else { return false }
+            if case .acknowledge = operation { return state.progress[id]?.platforms[DevPlatform.general.rawValue]?.needsReview == true }
+            return true
+        }
         guard !selected.isEmpty else { return nil }
         let selectedSet = Set(selected)
         let beforeProgress = state.progress.filter { selectedSet.contains($0.key) }
         let beforeOrganization = state.sectionOrganization
         var organization = state.sectionOrganization ?? SectionOrganizationState(boardLayout: legacyBoard)
         switch operation {
+        case .acknowledge(let needsWork):
+            for id in selected { state.acknowledge(moduleID: id, platform: .general, needsWork: needsWork) }
         case .status(let status):
             for id in selected { if let record = records[id] { state.setStatus(module: record, platform: .general, status: status) } }
         case .starred(let starred):

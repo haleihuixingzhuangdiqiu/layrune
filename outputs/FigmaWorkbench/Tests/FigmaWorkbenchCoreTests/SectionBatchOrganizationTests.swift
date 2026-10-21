@@ -14,6 +14,67 @@ final class SectionBatchOrganizationTests: XCTestCase {
         return result
     }
 
+    func testReviewOnlyOwnsPendingRequestedVisibleRecordsAndUndoIsPrecise() throws {
+        var state = try fixture()
+        let pending = ModuleProgress(platforms: [
+            "general": PlatformProgress(status: .done, baselineHash: "old", needsReview: true, baselineVersion: "prior", reviewedHash: "previous"),
+            "ios": PlatformProgress(status: .blocked, baselineHash: "ios-proof", needsReview: true)
+        ], notes: "Keep note", starred: true, platformTags: ["web"], localTitle: "Alias", materialSummary: "Summary")
+        state.progress[ids[0]] = pending
+        state.progress[ids[1]] = ModuleProgress(platforms: ["general": PlatformProgress(status: .blocked)])
+        state.progress[ids[2]] = pending // filtered out
+        state.progress[ids[3]] = pending // unselected
+        state.progress["missing"] = pending
+        let before = state.progress
+        let undo = try XCTUnwrap(SectionBatchOrganization.apply(.acknowledge(needsWork: false),
+            ids: [ids[0], ids[0], ids[1], ids[2], "missing"], visibleIDs: [ids[0], ids[1], ids[3], "missing"], fallbackOrder: ids, to: &state))
+        var expected = pending
+        let record = try XCTUnwrap(state.modules.first { $0.id == ids[0] })
+        expected.platforms["general"]?.needsReview = false
+        expected.platforms["general"]?.reviewedHash = record.contentHash
+        expected.platforms["general"]?.reviewedFingerprintFormat = state.snapshots["file"]?.fingerprintFormat
+        expected.platforms["general"]?.baselineHash = record.contentHash
+        expected.platforms["general"]?.baselineFingerprintFormat = state.snapshots["file"]?.fingerprintFormat
+        expected.platforms["general"]?.baselineVersion = state.snapshots["file"]?.version
+        XCTAssertEqual(state.progress[ids[0]], expected)
+        for id in [ids[1], ids[2], ids[3], "missing"] { XCTAssertEqual(state.progress[id], before[id]) }
+        XCTAssertNil(state.sectionOrganization)
+        // A nonpending selected record never belongs to this undo transaction.
+        state.setNotes(moduleID: ids[1], notes: "Later unrelated edit")
+        try SectionBatchOrganization.undo(undo, in: &state)
+        XCTAssertEqual(state.progress[ids[0]], pending)
+        XCTAssertEqual(state.progress[ids[1]]?.notes, "Later unrelated edit")
+    }
+
+    func testReviewDecisionsPreserveStatusOrSetInProgressAndUndoRestoresEvidence() throws {
+        for status in WorkStatus.allCases {
+            for needsWork in [false, true] {
+                var state = try fixture()
+                state.progress[ids[0]] = ModuleProgress(platforms: ["general": PlatformProgress(status: status, baselineHash: "completed-proof", needsReview: true)])
+                let before = state.progress
+                let undo = try XCTUnwrap(SectionBatchOrganization.apply(.acknowledge(needsWork: needsWork), ids: [ids[0]], visibleIDs: ids, fallbackOrder: ids, to: &state))
+                XCTAssertEqual(state.progress[ids[0]]?.platforms["general"]?.status, needsWork ? .inProgress : status)
+                XCTAssertEqual(state.progress[ids[0]]?.platforms["general"]?.needsReview, false)
+                if needsWork { XCTAssertEqual(state.progress[ids[0]]?.platforms["general"]?.baselineHash, "completed-proof") }
+                try SectionBatchOrganization.undo(undo, in: &state)
+                XCTAssertEqual(state.progress, before)
+            }
+        }
+    }
+
+    func testReviewUndoRejectsNewerSourceAndNoPendingReviewIsNoOp() throws {
+        var state = try fixture()
+        XCTAssertNil(try SectionBatchOrganization.apply(.acknowledge(needsWork: true), ids: ids, visibleIDs: ids, fallbackOrder: ids, to: &state))
+        XCTAssertTrue(state.progress.isEmpty)
+        state.progress[ids[0]] = ModuleProgress(platforms: ["general": PlatformProgress(status: .done, needsReview: true)])
+        let undo = try XCTUnwrap(SectionBatchOrganization.apply(.acknowledge(needsWork: false), ids: [ids[0]], visibleIDs: ids, fallbackOrder: ids, to: &state))
+        let index = try XCTUnwrap(state.snapshots["file"]?.nodes.firstIndex { $0.id == "a" })
+        state.snapshots["file"]?.nodes[index].subtreeHash = "newer-source"
+        let after = state.progress
+        XCTAssertThrowsError(try SectionBatchOrganization.undo(undo, in: &state))
+        XCTAssertEqual(state.progress, after)
+    }
+
     func testBatchStatusIsScopedAndUndoRestoresAbsentRecords() throws {
         var state = try fixture()
         state.progress[ids[2]] = ModuleProgress(notes: "Do not touch", starred: true, platformTags: ["web"])

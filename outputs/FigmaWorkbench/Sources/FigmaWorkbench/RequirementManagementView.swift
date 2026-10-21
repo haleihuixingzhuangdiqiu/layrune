@@ -859,12 +859,17 @@ private struct RequirementTextEditor: View {
     @State private var name: String
     @State private var detail: String
     @State private var error: String?
+    private let originalName: String
+    private let originalDetail: String
+    @State private var confirmingDiscard = false
+    private var isDirty: Bool { name != originalName || detail != originalDetail }
     @FocusState private var nameFocused: Bool
 
     init(title: String, nameLabel: String, detailLabel: String, initialTitle: String, initialDetail: String,
          disabled: Bool, saveTitle: String = L10n.tr("保存需求", "Save requirement"), onSave: @escaping (String, String) throws -> Void) {
         self.title = title; self.nameLabel = nameLabel; self.detailLabel = detailLabel
         self.disabled = disabled; self.saveTitle = saveTitle; self.onSave = onSave
+        originalName = initialTitle; originalDetail = initialDetail
         _name = State(initialValue: initialTitle); _detail = State(initialValue: initialDetail)
     }
     var body: some View {
@@ -889,13 +894,18 @@ private struct RequirementTextEditor: View {
             if let error { Label(error, systemImage: "exclamationmark.circle").font(.system(size: 14)).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button(L10n.tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("取消", "Cancel")) { if isDirty { confirmingDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 Button(saveTitle) {
                     do { try onSave(name, detail); dismiss() } catch { self.error = error.localizedDescription }
                 }.buttonStyle(FigmanPrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction).disabled(disabled || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut("s", modifiers: .command).disabled(disabled || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(24).frame(width: 520).onAppear { nameFocused = true }
+            .interactiveDismissDisabled(isDirty)
+            .confirmationDialog(L10n.tr("丢弃未保存的修改？", "Discard unsaved changes?"), isPresented: $confirmingDiscard) {
+                Button(L10n.tr("继续编辑", "Keep editing"), role: .cancel) {}
+                Button(L10n.tr("丢弃修改", "Discard changes"), role: .destructive) { dismiss() }
+            }
     }
 }
 private struct RequirementColumnFramesKey: PreferenceKey {
@@ -1098,7 +1108,7 @@ struct RequirementCreationSheet: View {
                     Spacer()
                     Button(L10n.tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
                     Button(L10n.tr("创建需求", "Create requirement"), action: save)
-                        .buttonStyle(FigmanPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                        .buttonStyle(FigmanPrimaryButtonStyle()).keyboardShortcut("s", modifiers: .command)
                         .disabled(unavailable || sourceIDs.isEmpty || sourceIDs.count > 200 || !missingSourceIDs.isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }.padding(20).fixedSize(horizontal: false, vertical: true)

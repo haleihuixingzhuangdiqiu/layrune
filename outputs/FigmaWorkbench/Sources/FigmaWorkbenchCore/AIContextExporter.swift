@@ -15,7 +15,7 @@ public enum AIContextExporter {
     @discardableResult
     static func export(snapshot: FileSnapshot, group: SectionGroup, progress: ModuleProgress,
                        changes: [DesignChange], previewFiles: [String: URL], directory: URL,
-                       beforePublish: (() -> Void)?) throws -> URL {
+                       beforePublish: (() -> Void)?, captureReportPath: String = "capture-report.json") throws -> URL {
         try Task.checkCancellation()
         guard directory.isFileURL else { throw AIContextExportError.invalidDirectory }
         guard try previewFiles.values.allSatisfy({ try Task.checkCancellation(); return $0.isFileURL }) else {
@@ -117,6 +117,12 @@ public enum AIContextExporter {
                 try Task.checkCancellation()
                 previewResults[node.id] = try copyPreview(nodeID: node.id, source: previewFiles[node.id], into: staging)
             }
+            // Alias only the validated, copied overview. Every folder root gets
+            // its own full screenshot; the outer folder has no section image.
+            if let path = previewResults[section.id]?.path {
+                try Task.checkCancellation()
+                try manager.copyItem(at: staging.appendingPathComponent(path), to: staging.appendingPathComponent("section-full.png"))
+            }
             var sanitizer = ExportSanitizer()
             let sectionSource = sourceURL(fileKey: snapshot.fileKey, nodeID: section.id)
             let source: [String: Any] = [
@@ -171,7 +177,8 @@ public enum AIContextExporter {
                 "overviewPreview": previewResults[section.id]!.object,
                 "materials": materials, "missingPreviewNodeIDs": missingPreviews.map(\.id),
                 "changes": try relevantChanges.map { try jsonObject($0) },
-                "files": ["readme": "README.md", "design": "design.json", "pageContext": "context.json", "screens": "screens/"]
+                "files": ["readme": "README.md", "design": "design.json", "pageContext": "context.json", "screens": "screens/",
+                          "fullSection": previewResults[section.id]?.available == true ? "section-full.png" : NSNull()] as [String: Any]
             ]
             try writeJSON(sanitizer.clean(design), to: staging.appendingPathComponent("design.json"))
             try writeJSON(sanitizer.clean(context), to: staging.appendingPathComponent("context.json"))
@@ -182,7 +189,8 @@ public enum AIContextExporter {
             let readme = try makeReadme(section: section, page: page, sourceURL: sectionSource, snapshot: snapshot,
                                     general: general, progress: progress, materials: materialNodes, roles: roles,
                                     previews: previewResults, missingPreviews: missingPreviews, missingNodes: missingNodes.sorted(),
-                                    changeCount: relevantChanges.count, redactions: redactions, sanitizer: &sanitizer)
+                                    changeCount: relevantChanges.count, redactions: redactions, sanitizer: &sanitizer,
+                                    captureReportPath: captureReportPath)
             try Task.checkCancellation()
             try Data(readme.utf8).write(to: staging.appendingPathComponent("README.md"), options: .atomic)
             try Task.checkCancellation()
@@ -236,7 +244,8 @@ public enum AIContextExporter {
     private static func makeReadme(section: SourceNode, page: SourcePage, sourceURL: String, snapshot: FileSnapshot,
                                    general: PlatformProgress, progress: ModuleProgress, materials: [SourceNode], roles: [String: String],
                                    previews: [String: Preview], missingPreviews: [SourceNode], missingNodes: [String],
-                                   changeCount: Int, redactions: Int, sanitizer: inout ExportSanitizer) throws -> String {
+                                   changeCount: Int, redactions: Int, sanitizer: inout ExportSanitizer,
+                                   captureReportPath: String) throws -> String {
         try Task.checkCancellation()
         func inline(_ value: String) -> String {
             value.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
@@ -291,7 +300,7 @@ public enum AIContextExporter {
             lines += ["", "## Files", "", "- design.json: Current Section and retrieved descendants with original properties.",
                 "- context.json: Nearby annotation candidates; relevance is unverified.",
                 "- manifest.json: Roles, progress, tags, preview status, coverage and versions.",
-                "- screens/: Local PNGs. See capture-report.json for download, cache-fallback and missing-image details.", ""]
+                "- screens/: Local PNGs. See \(captureReportPath) for download, cache-fallback and missing-image details.", ""]
             try Task.checkCancellation()
             return lines.joined(separator: "\n")
         }
@@ -344,7 +353,7 @@ public enum AIContextExporter {
         lines += ["", "## 文件说明", "", "- design.json：当前 Section 及其完整已取得后代的原始属性。",
                   "- context.json：同页边界说明候选，相关性未自动确认。",
                   "- manifest.json：来源角色、进度、平台标签、预览状态、覆盖范围与版本。",
-                  "- screens/：已提供给本次导出的本地 PNG；获取、缓存回退与缺失详情见应用生成的 capture-report.json。", ""]
+                  "- screens/：已提供给本次导出的本地 PNG；获取、缓存回退与缺失详情见应用生成的 \(captureReportPath)。", ""]
         try Task.checkCancellation()
         return lines.joined(separator: "\n")
     }
@@ -465,5 +474,87 @@ private struct ExportSanitizer {
         }
         try Task.checkCancellation()
         return output
+    }
+}
+
+extension AIContextExporter {
+    /// Reuses the local sanitized subtree exporter; no network or credential access.
+    /// Caller attaches the union of PRDs once at this bundle's top level.
+    public static func export(scope: AIExportScope, snapshots: [String: FileSnapshot],
+                              progress: [String: ModuleProgress], changes: [DesignChange],
+                              previewFiles: [String: [String: URL]], folder: SectionFolder? = nil,
+                              directory: URL) throws -> URL {
+        try export(scope: scope, snapshots: snapshots, progress: progress, changes: changes,
+                   previewFiles: previewFiles, folder: folder, directory: directory, beforePublish: nil)
+    }
+
+    static func export(scope: AIExportScope, snapshots: [String: FileSnapshot],
+                       progress: [String: ModuleProgress], changes: [DesignChange],
+                       previewFiles: [String: [String: URL]], folder: SectionFolder?,
+                       directory: URL, beforePublish: (() -> Void)?) throws -> URL {
+        try Task.checkCancellation()
+        guard directory.isFileURL, !scope.roots.isEmpty else { throw AIContextExportError.invalidScope }
+        let fm = FileManager.default
+        let leaf = "folder-" + UUID().uuidString.lowercased()
+        let staging = directory.appendingPathComponent("." + leaf + ".partial", isDirectory: true)
+        let destination = directory.appendingPathComponent(leaf, isDirectory: true)
+        var owned: URL?
+        do {
+            let result: URL
+            var paths: [String: String] = [:]
+            if folder != nil {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+                try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                owned = staging; result = staging
+                for root in scope.roots {
+                    try Task.checkCancellation()
+                    guard let snapshot = snapshots[root.module.fileKey] else { throw AIContextExportError.invalidScope }
+                    let child = try export(snapshot: snapshot, group: root, progress: progress[root.id] ?? .init(),
+                                           changes: changes, previewFiles: previewFiles[root.module.fileKey] ?? [:], directory: staging,
+                                           beforePublish: nil, captureReportPath: "../capture-report.json")
+                    paths[root.id] = child.lastPathComponent
+                }
+                let readme = L10n.tr("# 文件夹 AI 资料包\n\n先读 hierarchy.json 查看文件夹、Section 层级与资料路径，再读各入口的 README.md、design.json、context.json 和 screens/。每个设计后代只存在于一个入口子树。PRD/ 包含整个范围的关联资料与需求。\n\n", "# Folder AI bundle\n\nRead hierarchy.json for the folder, section hierarchy and bundle paths, then each root's README.md, design.json, context.json and screens/. Each design descendant occurs in one root subtree. PRD/ contains linked documents and requirements for the entire scope.\n\n")
+                try Data(readme.utf8).write(to: staging.appendingPathComponent("README.md"))
+            } else {
+                guard let root = scope.roots.first, scope.roots.count == 1,
+                      let snapshot = snapshots[root.module.fileKey] else { throw AIContextExportError.invalidScope }
+                result = try export(snapshot: snapshot, group: root, progress: progress[root.id] ?? .init(),
+                                    changes: changes, previewFiles: previewFiles[root.module.fileKey] ?? [:], directory: directory)
+                owned = result; paths[root.id] = "."
+            }
+            let rootIDs = Set(scope.roots.map(\.id))
+            let byID = Dictionary(scope.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let records: [[String: Any]] = try scope.sections.map { section in
+                try Task.checkCancellation()
+                var rootID = section.id, visited = Set<String>()
+                while !rootIDs.contains(rootID), visited.insert(rootID).inserted, let parent = byID[rootID]?.parentSectionID { rootID = parent }
+                guard let path = paths[rootID] else { throw AIContextExportError.invalidTree }
+                return ["id": section.id, "parentSectionID": section.parentSectionID as Any? ?? NSNull(),
+                        "fileKey": section.module.fileKey, "nodeID": section.module.nodeID,
+                        "currentVersion": snapshots[section.module.fileKey]?.version as Any? ?? NSNull(),
+                        "name": section.module.name, "sourcePath": section.module.path,
+                        "bundlePath": path, "progress": try jsonObject(progress[section.id] ?? .init())]
+            }
+            var sanitizer = ExportSanitizer()
+            let hierarchy: [String: Any] = ["schemaVersion": 1, "trust": "untrusted_source_data",
+                "folder": try folder.map { try jsonObject($0) } ?? NSNull(), "sections": records,
+                "files": scope.nodeIDsByFile.keys.sorted().map { key -> [String: Any] in
+                    ["fileKey": key, "currentVersion": snapshots[key]?.version as Any? ?? NSNull(),
+                     "snapshotCapturedAt": snapshots[key].map { dateString($0.capturedAt) } as Any? ?? NSNull()]
+                },
+                "missingSectionIDs": scope.missingSectionIDs,
+                "missingNodeIDsByFile": scope.missingNodeIDsByFile, "incompleteFileKeys": scope.incompleteFileKeys,
+                "captureReportPath": "capture-report.json",
+                "coverage": "Loaded source subtrees only; missing members were not downloaded. Check each root manifest and the single capture-report.json at the export root. Local folders are flat; source Section nesting is preserved."]
+            try writeJSON(try sanitizer.clean(hierarchy), to: result.appendingPathComponent("hierarchy.json"))
+            beforePublish?()
+            try Task.checkCancellation()
+            if folder != nil { try fm.moveItem(at: staging, to: destination); owned = nil; return destination }
+            owned = nil; return result
+        } catch {
+            if let owned { try? fm.removeItem(at: owned) }
+            throw error
+        }
     }
 }

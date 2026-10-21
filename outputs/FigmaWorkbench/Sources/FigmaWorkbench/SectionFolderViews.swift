@@ -174,6 +174,8 @@ struct SectionFolderActions: View {
     @EnvironmentObject var model: AppModel
     let folder: SectionFolder
     var body: some View {
+        Button { model.exportAIContext(for: folder) } label: { Label(L10n.tr("导出给 AI", "Export for AI"), systemImage: "square.and.arrow.up") }
+            .disabled(model.isBusy || model.exportPhase != nil || model.authorizingFeature || folder.sectionIDs.isEmpty)
         Button(L10n.tr("关联 PRD / 需求…", "Link PRDs / requirement…")) { present(.associations) }
             .disabled(folder.sectionIDs.isEmpty)
         Button(L10n.tr("管理成员…", "Manage members…")) { present(.members) }
@@ -301,5 +303,23 @@ private struct FolderAssociationSheet: View {
                 : L10n.tr("关联已保存，已有进度与版本保持不变。", "Links saved; existing progress and versions preserved.")
             dismiss()
         } catch { self.error = L10n.tr("关联未完成，可检查后重试：", "Linking did not complete; check and retry: ") + error.localizedDescription }
+    }
+}
+
+struct SectionFolderReviewMenu: View {
+    @EnvironmentObject var model: AppModel
+    let folder: SectionFolder
+    let count: Int
+    var body: some View {
+        Menu {
+            SectionReviewDecisionActions { model.acknowledgeFolder(folder, needsWork: $0) }
+            Divider()
+            Button(L10n.tr("查看待复核", "View pending")) { model.showFolderReview(folder) }
+        } label: {
+            Label(L10n.tr("\(count) 项待复核", "\(count) need review"), systemImage: "arrow.triangle.branch")
+        }
+        .disabled(model.isBusy || count == 0)
+        .accessibilityLabel(L10n.tr("复核文件夹 \(folder.title) 中的 \(count) 个分区", "Review \(count) sections in folder \(folder.title)"))
+        .help(L10n.tr("仅处理当前范围内已加载的待复核分区（含子分区），可撤销。", "Reviews only loaded pending sections in the current scope, including descendants. Can be undone."))
     }
 }

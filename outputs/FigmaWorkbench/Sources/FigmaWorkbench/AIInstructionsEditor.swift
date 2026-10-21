@@ -8,6 +8,11 @@ struct AIInstructionsEditor: View {
     @State private var mainText = ""
     @State private var additional = ""
     @State private var errorMessage: String?
+    @State private var originalMain = ""
+    @State private var originalAdditional = ""
+    @State private var confirmingDiscard = false
+    @FocusState private var instructionsFocused: Bool
+    private var isDirty: Bool { mainText != originalMain || additional != originalAdditional }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -22,7 +27,7 @@ struct AIInstructionsEditor: View {
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(L10n.tr("开发说明", "Development instructions")).font(.headline)
-                        TextEditor(text: $mainText).font(.system(.body, design: .monospaced))
+                        TextEditor(text: $mainText).focused($instructionsFocused).font(.system(.body, design: .monospaced))
                             .accessibilityLabel(L10n.tr("开发说明正文", "Development instructions text")).padding(8)
                             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.3)))
@@ -62,18 +67,24 @@ struct AIInstructionsEditor: View {
                         .help(L10n.tr("只重置开发说明；补充要求保持不变，保存后生效。", "Resets the instructions only. Extra requirements are preserved. Save to apply."))
                 }
                 Spacer()
-                Button(L10n.tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("取消", "Cancel")) { if isDirty { confirmingDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 Button(editingDefaults ? L10n.tr("保存默认设置", "Save defaults") : L10n.tr("保存本次说明", "Save instructions")) { save() }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut("s", modifiers: .command)
                     .disabled(mainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
             }
             .padding(.horizontal, 24).padding(.vertical, 18)
             .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
         }
         .figmanSheetFrame(width: 900, preferredHeight: 780)
+        .interactiveDismissDisabled(isDirty)
+        .confirmationDialog(L10n.tr("丢弃未保存的修改？", "Discard unsaved changes?"), isPresented: $confirmingDiscard) {
+            Button(L10n.tr("继续编辑", "Keep editing"), role: .cancel) {}
+            Button(L10n.tr("丢弃修改", "Discard changes"), role: .destructive) { dismiss() }
+        }
         .onAppear {
             mainText = editingDefaults ? model.preferences.aiPromptTemplate : model.lastAIExportMainPrompt
             additional = editingDefaults ? model.preferences.aiAdditionalInstructions : model.lastAIExportAdditional
+            originalMain = mainText; originalAdditional = additional; instructionsFocused = true
         }
     }
 

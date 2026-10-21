@@ -49,6 +49,10 @@ struct WorkbenchView: View {
                 }
                 .frame(width: column.size.width, height: column.size.height, alignment: .top)
                 .background(Color(nsColor: .windowBackgroundColor))
+                .background {
+                    BrowseBackGesture(enabled: openedSection == nil && destination == .designs && presentation != .board && model.canNavigateUp && !model.isBusy && !model.showChanges,
+                                      navigate: model.navigateUp)
+                }
                 }
             }
             .navigationTitle(model.windowTitle)
@@ -117,6 +121,7 @@ struct WorkbenchView: View {
         .environment(\.locale, L10n.locale)
         .onReceive(watch.$state) { state in model.excludedModuleIDs = Set(state.hiddenSections.filter { $0.projectID == model.selectedProjectID }.map { $0.fileKey + ":" + $0.nodeID }) }
         .sheet(item: $model.folderSheet) { request in SectionFolderSheet(request: request) }
+        .sheet(item: $model.folderAIExportReview) { review in FolderAIExportScopeSheet(review: review) }
         .sheet(item: $model.sectionInfoEditor) { request in SectionInfoEditor(request: request) }
         .sheet(item: $openedSection) { module in SectionDetailSheet(module: module, projectID: model.selectedProjectID) }
         .sheet(item: $openedLooseGroup) { group in LooseSourceSheet(group: group) }
@@ -542,10 +547,12 @@ struct WorkbenchView: View {
                     Button(L10n.tr("查看整体预览", "Preview whole section")) { openSection(parentSection) }.disabled(model.isBusy).fixedSize()
                 }
                 if let folder = model.selectedFolder, !model.showChanges {
+                    Button { model.exportAIContext(for: folder) } label: { Label(L10n.tr("导出给 AI", "Export for AI"), systemImage: "square.and.arrow.up") }
+                        .disabled(model.isBusy || model.exportPhase != nil || model.authorizingFeature || folder.sectionIDs.isEmpty).fixedSize()
                     SectionFolderStatusMenu(folder: folder)
                     if model.folderReviewCount(folder) > 0 {
-                        Button(L10n.tr("待复核 \(model.folderReviewCount(folder))", "Review \(model.folderReviewCount(folder))")) { model.showFolderReview(folder) }
-                            .foregroundStyle(.orange).disabled(model.isBusy).fixedSize()
+                        SectionFolderReviewMenu(folder: folder, count: model.folderReviewCount(folder))
+                            .foregroundStyle(.orange).fixedSize()
                     }
                     Button(L10n.tr("编辑成员", "Edit members")) { model.folderSheet = .init(kind: .members, projectID: model.selectedProjectID, folder: folder) }
                         .disabled(model.isBusy).fixedSize()

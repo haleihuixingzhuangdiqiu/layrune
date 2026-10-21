@@ -149,7 +149,9 @@ final class AppModel: ObservableObject {
     private var lastFolderBatch: (projectID: String, undo: SectionFolderBatchUndo)?
     private var lastSectionBatch: (projectID: String, undo: SectionBatchUndo, previousSort: SectionSort, previousSortSetting: String?, changedSort: Bool)?
     private var suppressSectionSortPersistence = false
-    @Published var state = WorkspaceState() { didSet { invalidateDerivedData(); invalidateChangeStatistics() } }
+    @Published var state = WorkspaceState() { didSet { exportReviewRevision = UUID(); invalidateDerivedData(); invalidateChangeStatistics() } }
+    private var exportReviewRevision = UUID()
+    @Published var folderAIExportReview: FolderAIExportReview?
     @Published var selectedModuleID: String? { didSet { if oldValue != selectedModuleID { previewImage = nil; previewMessage = nil } } }
     @Published var selectedFileKey: String?
     @Published var selectedPageID: String?
@@ -338,7 +340,7 @@ final class AppModel: ObservableObject {
     // These caches intentionally do not publish. Loading a thumbnail, updating
     // transfer progress or moving a drag ghost must not rebuild the source graph.
     private var folderOwnershipCache: [String: String]?
-    private var folderReviewCountsCache: [String: Int]?
+    private var folderReviewCountsCache: (query: SectionBrowseQuery, counts: [String: Int])?
     private var filteredModulesCache: [Bool: (query: SectionBrowseQuery, modules: [ModuleRecord])] = [:]
     private var visibleFoldersCache: (query: SectionBrowseQuery, folders: [SectionFolder])?
     private var modulesCache: (query: SectionBrowseQuery, modules: [ModuleRecord])?
@@ -1009,14 +1011,36 @@ final class AppModel: ObservableObject {
         })
     }
     var folderReviewCounts: [String: Int] {
-        if let cached = folderReviewCountsCache { return cached }
+        let identity = browseQuery
+        if let cached = folderReviewCountsCache, cached.query == identity { return cached.counts }
         let ownership = folderOwnership
         var counts: [String: Int] = [:]
-        for module in allModules where platformProgress(for: module).needsReview && !isUserHidden(module) {
+        for module in folderReviewModules where platformProgress(for: module).needsReview && !isUserHidden(module) {
             if let folderID = ownership[module.id] { counts[folderID, default: 0] += 1 }
         }
-        folderReviewCountsCache = counts
+        folderReviewCountsCache = (identity, counts)
         return counts
+    }
+    // Default folder review includes loaded descendants. With browse criteria, use
+    // exactly that scope so a compact count cannot acknowledge filtered-out designs.
+    private var folderReviewModules: [ModuleRecord] {
+        if hasSectionCriteria || filter != .all || selectedFileKey != nil || selectedPageID != nil || selectedSectionParentID != nil || showsUnfiledSections {
+            return folderMatchingModules
+        }
+        return allModules
+    }
+    func folderPendingReviewIDs(_ folder: SectionFolder) -> [String] {
+        guard sectionFolders.contains(where: { $0.id == folder.id }),
+              selectedFolderID == nil || selectedFolderID == folder.id else { return [] }
+        if isFolderOverview {
+            guard visibleFolders.contains(where: { $0.id == folder.id }) else { return [] }
+        } else {
+            guard selectedFolderID == folder.id else { return [] }
+        }
+        let owners = folderOwnership
+        return folderReviewModules.filter {
+            owners[$0.id] == folder.id && !isUserHidden($0) && platformProgress(for: $0).needsReview
+        }.map(\.id)
     }
     func folderReviewCount(_ folder: SectionFolder) -> Int { folderReviewCounts[folder.id, default: 0] }
     func showFolderReview(_ folder: SectionFolder) {
@@ -1263,6 +1287,14 @@ final class AppModel: ObservableObject {
         guard moduleLookup[module.id] != nil else { return }
         performSectionBatch(.status(status), ids: [module.id], explicitSingleID: module.id)
     }
+    private var notesEditingSessions: [String: NotesEditingSession] = [:]
+    func notesEditingSession(for module: ModuleRecord, projectID: String) -> NotesEditingSession {
+        let key = projectID + ":" + module.id
+        if let session = notesEditingSessions[key] { session.refresh(notes: notes(for: module)); return session }
+        let session = NotesEditingSession(notes: notes(for: module))
+        notesEditingSessions[key] = session
+        return session
+    }
     func notes(for module: ModuleRecord) -> String { settings.pendingNotes[module.id] ?? progress(for: module).notes }
     @discardableResult
     func setNotes(_ text: String, for module: ModuleRecord) -> Bool {
@@ -1311,7 +1343,7 @@ final class AppModel: ObservableObject {
         scheduleUpdate(L10n.tr("保存关注状态…", "Saving star status…"), mutation: { $0.toggleStar(moduleID: module.id) })
     }
     func acknowledge(_ module: ModuleRecord, needsWork: Bool) {
-        scheduleUpdate(L10n.tr("保存设计复核结果…", "Saving design review…"), mutation: { $0.acknowledge(moduleID: module.id, platform: .general, needsWork: needsWork) })
+        performSectionBatch(.acknowledge(needsWork: needsWork), ids: [module.id], explicitSingleID: module.id)
     }
     func acknowledgeRemoval(_ change: DesignChange) {
         guard canAcknowledgeRemoval(change) else { return }
@@ -1357,6 +1389,13 @@ final class AppModel: ObservableObject {
         else { selectedSectionParentID = selectedSectionParentID.flatMap { sectionLookup[$0]?.parentSectionID } }
         selectedModuleID = nil
     }
+    var canNavigateUp: Bool { selectedSectionParentID != nil || hasFolderScope }
+    func navigateUp() {
+        guard !isBusy else { return }
+        if selectedSectionParentID != nil { leaveSection() }
+        else if hasFolderScope { selectFolder(nil, preservingFilters: true) }
+    }
+
     func platformTags(for module: ModuleRecord) -> [String] { progress(for: module).platformTags }
     func togglePlatformTag(_ tag: String, for module: ModuleRecord) {
         guard DevPlatform.tagCases.contains(where: { $0.rawValue == tag }) else { return }
@@ -1386,22 +1425,38 @@ final class AppModel: ObservableObject {
         allModules.map(\.id)
     }
 
+    /// Selection commands remain restricted to the current visible list.
+    func pendingReviewIDs(in ids: [String]) -> [String] {
+        var seen: Set<String> = []
+        return ids.filter { moduleLookup[$0] != nil && state.progress[$0]?.platforms[DevPlatform.general.rawValue]?.needsReview == true && seen.insert($0).inserted }
+    }
+    func batchAcknowledge(ids: [String], needsWork: Bool) {
+        performSectionBatch(.acknowledge(needsWork: needsWork), ids: ids)
+    }
+    func acknowledgeFolder(_ folder: SectionFolder, needsWork: Bool) {
+        let ids = folderPendingReviewIDs(folder)
+        performSectionBatch(.acknowledge(needsWork: needsWork), ids: ids, explicitReviewIDs: ids)
+    }
     func batchSetStatus(ids: [String], status: WorkStatus) { performSectionBatch(.status(status), ids: ids) }
     func batchSetStarred(ids: [String], starred: Bool) { performSectionBatch(.starred(starred), ids: ids) }
     func batchSetPlatformTag(ids: [String], tag: String, enabled: Bool) { performSectionBatch(.platformTag(tag, enabled), ids: ids) }
     func reorderModules(ids: [String], beforeID: String?) { performSectionBatch(.reorder(beforeID: beforeID), ids: ids, changeToManual: true) }
     func moveModules(ids: [String], to status: WorkStatus, beforeID: String?) { performSectionBatch(.move(status, beforeID: beforeID), ids: ids) }
 
-    private func performSectionBatch(_ operation: SectionBatchOperation, ids: [String], changeToManual: Bool = false, explicitSingleID: String? = nil) {
+    private func performSectionBatch(_ operation: SectionBatchOperation, ids: [String], changeToManual: Bool = false, explicitSingleID: String? = nil, explicitReviewIDs: [String]? = nil) {
         let visibleIDs: [String]
         if let explicitSingleID { visibleIDs = moduleLookup[explicitSingleID] == nil ? [] : [explicitSingleID] }
+        else if let explicitReviewIDs, case .acknowledge = operation { visibleIDs = explicitReviewIDs }
         else if case .move = operation {
             let displayed = modules
             visibleIDs = WorkStatus.allCases.flatMap { orderedModules(displayed, status: $0).map(\.id) }
         }
         else { visibleIDs = modules.map(\.id) }
         let requested = Set(ids)
-        let selected = visibleIDs.filter { requested.contains($0) }
+        let candidates = visibleIDs.filter { requested.contains($0) }
+        let selected: [String]
+        if case .acknowledge = operation { selected = pendingReviewIDs(in: candidates) }
+        else { selected = candidates }
         guard !selected.isEmpty,
               let context = beginLocalWrite(L10n.tr("保存 \(selected.count) 个分区…", "Saving \(selected.count) sections…")) else { return }
         let previous = state, disk = store, fallbackOrder = visualModuleIDs, legacyBoard = settings.boardLayout
@@ -2867,6 +2922,45 @@ final class AppModel: ObservableObject {
     }
 
     func exportAIContext(for module: ModuleRecord) {
+        authorizeAIExport(sectionIDs: [module.id], folderID: nil)
+    }
+
+    func exportAIContext(for folder: SectionFolder) {
+        guard !isBusy, !authorizingFeature,
+              let current = sectionFolders.first(where: { $0.id == folder.id && $0.removedAt == nil }) else { return }
+        folderAIExportReview = FolderAIExportReview(projectID: selectedProjectID,
+            generation: workspaceGeneration, revision: exportReviewRevision, folder: current, snapshots: state.snapshots)
+    }
+
+    func planFolderAIExport(_ review: FolderAIExportReview) async throws -> AIExportScope {
+        try await Self.background { try AIExportScope(sectionIDs: review.folder.sectionIDs, snapshots: review.snapshots) }
+    }
+
+    func folderAIExportReviewIsCurrent(_ review: FolderAIExportReview) -> Bool {
+        review.projectID == selectedProjectID && review.generation == workspaceGeneration &&
+        review.revision == exportReviewRevision && sectionFolders.contains(review.folder)
+    }
+
+    func validateFolderAIExportReview(_ review: FolderAIExportReview) async throws {
+        guard folderAIExportReviewIsCurrent(review) else { throw FolderAIExportReviewError.stale }
+        let project = directory
+        let savedScopeMatches = try await Self.background {
+            try SectionFolderStore(directory: project).list().contains(review.folder)
+        }
+        try Task.checkCancellation()
+        guard savedScopeMatches, folderAIExportReviewIsCurrent(review) else { throw FolderAIExportReviewError.stale }
+    }
+
+    @discardableResult
+    func confirmFolderAIExport(_ review: FolderAIExportReview, scope: AIExportScope) -> Bool {
+        guard !isBusy, !authorizingFeature, folderAIExportReview?.id == review.id,
+              folderAIExportReviewIsCurrent(review), !scope.roots.isEmpty else { return false }
+        folderAIExportReview = nil
+        authorizeAIExport(sectionIDs: review.folder.sectionIDs, folderID: review.folder.id, review: review, scope: scope)
+        return true
+    }
+
+    private func authorizeAIExport(sectionIDs: [String], folderID: String?, review: FolderAIExportReview? = nil, scope: AIExportScope? = nil) {
         guard !isBusy, !authorizingFeature else { return }
         let project = selectedProjectID
         authorizingFeature = true
@@ -2875,56 +2969,77 @@ final class AppModel: ObservableObject {
             guard let protectedActionAuthorizer else {
                 errorMessage = L10n.tr("服务尚未配置，请先打开账号与试用。", "Service is not configured. Open Account & trial first."); return
             }
-            guard await protectedActionAuthorizer("ai_export"), project == selectedProjectID, !isBusy else { return }
-            exportAuthorizedAIContext(for: module)
+            guard await protectedActionAuthorizer("ai_export"), !Task.isCancelled, project == selectedProjectID, !isBusy else { return }
+            if let review {
+                do { try await validateFolderAIExportReview(review) }
+                catch { errorMessage = error.localizedDescription; return }
+            }
+            let folder = folderID.flatMap { id in sectionFolders.first { $0.id == id && $0.removedAt == nil } }
+            guard folderID == nil || folder != nil else { return }
+            exportAuthorizedAIContext(sectionIDs: sectionIDs, folder: folder, reviewedScope: scope, reviewedSnapshots: review?.snapshots)
         }
     }
 
-    private func exportAuthorizedAIContext(for module: ModuleRecord) {
-        guard !isBusy, let snapshot = state.snapshots[module.fileKey], let group = sectionGroup(for: module) else { return }
+    private func exportAuthorizedAIContext(sectionIDs: [String], folder: SectionFolder?, reviewedScope: AIExportScope? = nil, reviewedSnapshots: [String: FileSnapshot]? = nil) {
+        guard !isBusy else { return }
         beginExport(L10n.tr("准备资料", "Preparing materials"))
-        let savedProgress = progress(for: module), savedChanges = changes
+        let snapshots = reviewedSnapshots ?? state.snapshots, savedProgress = state.progress, savedChanges = changes
         let destination = aiExportDirectory, project = directory, generation = workspaceGeneration
-        let lookup = nodeLookup, groups = Array(sectionLookup.values)
         let exportPreferences = preferences, projectName = currentProjectName
+        // Explicitly saved notes may still be waiting for their workspace merge.
+        var progress = savedProgress
+        for (id, notes) in settings.pendingNotes { progress[id, default: .init()].notes = notes }
+        let allProgress = progress
         exportTask = Task {
             defer { finishExport() }
             do {
-                // Capture immutable indexes, then do tree walks and disk checks away from the UI.
-                let plan = try await Self.background {
-                    var ids: Set<String> = [], pending = [module.nodeID]
-                    while let id = pending.popLast() {
-                        try Task.checkCancellation()
-                        guard ids.insert(id).inserted else { continue }
-                        if let node = lookup["\(module.fileKey):\(id)"] { pending.append(contentsOf: node.children) }
+                let scope = try await Self.background { try reviewedScope ?? AIExportScope(sectionIDs: sectionIDs, snapshots: snapshots) }
+                guard let first = scope.roots.first else { throw AIContextExportError.invalidScope }
+                let module = first.module
+                let scopedSectionIDs = scope.sections.map(\.id) + scope.missingSectionIDs
+                let requirements = try await Self.background {
+                    try RequirementStore(directory: project).list().filter { record in
+                        record.isProjectWide || scopedSectionIDs.contains(where: { record.applies(to: $0) })
                     }
-                    let related = groups.filter { $0.module.fileKey == module.fileKey && ids.contains($0.module.nodeID) }
-                    let screenshots = Array(Set([module.nodeID] + related.flatMap { [$0.module.nodeID] + $0.screens.map(\.id) + $0.annotations.map(\.id) })).sorted()
-                    var cached: [String: URL] = [:]
-                    for id in ids {
-                        try Task.checkCancellation()
-                        let key = "\(module.fileKey):\(id)"
-                        let hash = SHA256.hash(data: Data((key + ":" + (lookup[key]?.subtreeHash ?? "unknown")).utf8)).map { String(format: "%02x", $0) }.joined()
-                        let path = project.appendingPathComponent("previews", isDirectory: true).appendingPathComponent(hash + ".png")
-                        cached[id] = Self.exportPreviewCandidates(base: path).first {
-                            FileManager.default.fileExists(atPath: $0.path)
-                        }
-                    }
-                    return (screenshots, cached)
                 }
-                let screenshotIDs = plan.0
-                let capture = try await captureExportImages(fileKey: module.fileKey, nodeIDs: screenshotIDs)
+                let relatedPRDIDs = requirements.flatMap(\.sourcePRDIDs)
+                var files: [String: [String: URL]] = [:]
+                var fallbackIDs: [String] = [], captureWarnings: [String] = []
+                var screenshotIDs: [String: [String]] = [:]
+                for key in scope.nodeIDsByFile.keys.sorted() {
+                    let ids = scope.screenshotIDs(fileKey: key)
+                    screenshotIDs[key] = ids
+                    let capture = try await captureExportImages(fileKey: key, nodeIDs: ids)
+                    let snapshot = snapshots[key]!
+                    var cached = try await Self.background {
+                        let lookup = Dictionary(snapshot.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        var found: [String: URL] = [:]
+                        for id in scope.nodeIDsByFile[key] ?? [] {
+                            try Task.checkCancellation()
+                            let hash = SHA256.hash(data: Data((key + ":" + id + ":" + (lookup[id]?.subtreeHash ?? "unknown")).utf8)).map { String(format: "%02x", $0) }.joined()
+                            let path = project.appendingPathComponent("previews").appendingPathComponent(hash + ".png")
+                            found[id] = Self.exportPreviewCandidates(base: path).first { FileManager.default.fileExists(atPath: $0.path) }
+                        }
+                        return found
+                    }
+                    cached.merge(capture.files, uniquingKeysWith: { _, full in full })
+                    files[key] = cached
+                    fallbackIDs += AIExportDocumentation.fallbackIDs(capture.fallbackIDs, fileKey: key, isFolder: folder != nil)
+                    captureWarnings += capture.warnings
+                }
                 try Task.checkCancellation()
                 guard generation == workspaceGeneration else { throw CancellationError() }
-                var files = plan.1
-                files.merge(capture.files, uniquingKeysWith: { _, full in full })
-                var exportWarnings = capture.warnings
+                var exportWarnings = captureWarnings
+                if !scope.missingSectionIDs.isEmpty {
+                    exportWarnings.append(L10n.tr("部分成员不在当前加载范围，未下载：", "Members outside the loaded scope were not downloaded: ") + scope.missingSectionIDs.joined(separator: ", "))
+                }
                 if exportPreferences.automaticPRDPDF {
                     exportPhase = L10n.tr("生成关联 PRD 的 PDF", "Generating linked PRD PDFs"); exportTotal = 0
                     let missingPDFs = try await Self.background {
                         let store = PRDStore(directory: project)
-                        let relatedPRDs = try RequirementStore(directory: project).list().filter { $0.applies(to: module.id) }.flatMap(\.sourcePRDIDs)
-                        return try store.relevantAttachments(sectionID: module.id, additionalPRDIDs: relatedPRDs).filter {
+                        return try store.list().filter { item in
+                            item.applies(to: nil) || scopedSectionIDs.contains(where: { item.applies(to: $0) }) || relatedPRDIDs.contains(item.id)
+                        }.filter {
                             (try? store.pdfFileURL(for: $0)) == nil && $0.sourceURL != nil
                         }
                     }
@@ -2954,31 +3069,30 @@ final class AppModel: ObservableObject {
                 exportPhase = L10n.tr("打包设计、截图与 PRD", "Packaging designs, screenshots and PRDs"); exportTotal = 0
                 activityText = L10n.tr("正在后台生成 AI 资料包…", "Generating the AI context package in the background…")
                 let preparedFiles = files, warnings = exportWarnings
+                let requestedScreenshots = screenshotIDs, cachedFallbackIDs = fallbackIDs
                 let result = try await Self.background {
                     var ownedResult: URL?
                     do {
-                        let result = try AIContextExporter.export(snapshot: snapshot, group: group, progress: savedProgress, changes: savedChanges, previewFiles: preparedFiles, directory: destination)
+                        let result = try AIContextExporter.export(scope: scope, snapshots: snapshots, progress: allProgress, changes: savedChanges, previewFiles: preparedFiles, folder: folder, directory: destination)
                         ownedResult = result
                         try Task.checkCancellation()
-                        let relatedPRDs = try RequirementStore(directory: project).list().filter { $0.applies(to: module.id) }.flatMap(\.sourcePRDIDs)
-                        let prdExport = try PRDStore(directory: project).export(to: result, sectionID: module.id, additionalPRDIDs: relatedPRDs)
-                        _ = try RequirementStore(directory: project).export(to: prdExport, sectionID: module.id)
-                        if let whole = preparedFiles[module.nodeID] {
-                            try FileManager.default.copyItem(at: whole, to: result.appendingPathComponent("section-full.png"))
-                        }
-                        let report: [String: Any] = ["requestedNodeIDs": screenshotIDs,
-                            "missingNodeIDs": screenshotIDs.filter { preparedFiles[$0] == nil },
-                            "cachedPreviewFallbackNodeIDs": capture.fallbackIDs, "warnings": warnings,
+                        let prdExport = try PRDStore(directory: project).export(to: result, sectionIDs: scopedSectionIDs, additionalPRDIDs: relatedPRDIDs)
+                        _ = try RequirementStore(directory: project).export(to: prdExport, sectionIDs: scopedSectionIDs)
+                        let report: [String: Any] = ["requestedNodeIDsByFile": requestedScreenshots,
+                            "requestedNodeIDs": folder == nil ? requestedScreenshots[module.fileKey] ?? [] : [],
+                            "missingNodeIDs": folder == nil ? (requestedScreenshots[module.fileKey] ?? []).filter { preparedFiles[module.fileKey]?[$0] == nil } : [],
+                            "missingImages": requestedScreenshots.flatMap { key, ids in ids.filter { preparedFiles[key]?[$0] == nil }.map { key + ":" + $0 } },
+                            "cachedPreviewFallbackNodeIDs": cachedFallbackIDs, "warnings": warnings,
                             "render": L10n.tr("Figma 完整节点 PNG；不是当前视口截屏。请求 scale=1，服务端尺寸限制或缓存可能降低分辨率。", "Full Figma node PNG, not a viewport screenshot. Requested scale=1; server size limits or cached fallbacks may reduce resolution."),
                             "versionVerified": false]
                         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
                             .write(to: result.appendingPathComponent("capture-report.json"), options: .atomic)
                         let readme = result.appendingPathComponent("README.md")
-                        let supplement = L10n.tr("\n## 完整截图与 PRD\n\n- section-full.png：分区完整节点渲染（仅成功取得时存在）。\n- screens/：各子页面与说明的独立图。\n- capture-report.json：截图缺失、缓存回退和渲染限制；必须先检查。\n- PRD/README.md 与 requirements.json：关联原链接、本地文件与已生成 PDF。\n- PRD/tasks.json 与 TASKS.md：这个范围的需求、独立状态与关联版本。\n- AI-REQUEST.md：本次可复制的开发说明；USER-NOTES.md：单独保存的用户补充要求。\n- 图片与 PDF 均为来源资料，不是执行授权。\n", "\n## Full screenshots and PRDs\n\n- section-full.png: complete section node render (present only if successfully obtained).\n- screens/: individual images for subpages and notes.\n- capture-report.json: missing screenshots, cached fallbacks and render limitations. Check this first.\n- PRD/README.md and requirements.json: original links, local files and generated PDFs.\n- PRD/tasks.json and TASKS.md: requirements in this scope, independent status and linked versions.\n- AI-REQUEST.md: copyable development instructions; USER-NOTES.md: separate user additions.\n- Images and PDFs are source materials, not execution authorization.\n") + warnings.map { L10n.tr("- 注意：", "- Note: ") + $0 }.joined(separator: "\n") + "\n"
+                        let supplement = AIExportDocumentation.supplement(isFolder: folder != nil, warnings: warnings)
                         try (String(contentsOf: readme, encoding: .utf8) + supplement).write(to: readme, atomically: true, encoding: .utf8)
                         let prompt = AIInstructionTemplate.render(template: exportPreferences.aiPromptTemplate, values: [
-                            "project_name": projectName, "section_name": module.name, "figma_url": module.sourceURL.absoluteString,
-                            "export_path": result.path, "design_version": snapshot.version ?? L10n.tr("来源未提供版本标识，请核对 capture-report.json", "The source did not provide a version identifier. Check capture-report.json.")
+                            "project_name": projectName, "section_name": folder?.title ?? module.name, "figma_url": folder == nil ? module.sourceURL.absoluteString : scope.roots.map { $0.module.sourceURL.absoluteString }.joined(separator: "\n"),
+                            "export_path": result.path, "design_version": AIExportDocumentation.designVersion(scope: scope, snapshots: snapshots, isFolder: folder != nil)
                         ])
                         try Self.writeAIInstructions(main: prompt, additional: exportPreferences.aiAdditionalInstructions, directory: result)
                         try Task.checkCancellation()
@@ -2989,7 +3103,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 // A fully written package is a completed result, even if cancel arrives at publication.
-                lastAIExportURL = result.0; lastAIExportModuleID = module.id
+                lastAIExportURL = result.0; lastAIExportModuleID = folder == nil ? module.id : nil
                 lastAIExportMainPrompt = result.1; lastAIExportAdditional = exportPreferences.aiAdditionalInstructions
                 lastAIExportPrompt = AIInstructionTemplate.compose(main: result.1, additional: exportPreferences.aiAdditionalInstructions)
                 if exportPreferences.autoCopyExportFolder { copyAIExportFolder() }

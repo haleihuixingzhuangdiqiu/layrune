@@ -126,12 +126,18 @@ struct SelectableFolderCard: View {
             }
             if reviewCount > 0 {
                 if selectionMode || previewOnly { reviewLabel }
-                else { Button { model.showFolderReview(folder) } label: { reviewLabel }.buttonStyle(.plain) }
+                else {
+                    SectionFolderReviewMenu(folder: folder, count: reviewCount)
+                        .menuStyle(.borderlessButton).font(.system(size: 12, weight: .semibold)).foregroundStyle(.orange)
+                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                }
             }
         }.padding(16).frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
             .background(targeted || selected ? FigmanStyle.selection : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected || targeted ? FigmanStyle.accent : Color.secondary.opacity(0.18), lineWidth: selected || targeted ? 2 : 1))
-            .contextMenu { actions }
+            .allowsHitTesting(!previewOnly)
+            .contextMenu { if !previewOnly { actions } }
             .disabled(disabled)
             .accessibilityValue(selected ? L10n.tr("已选中", "Selected") : L10n.tr("未选中", "Not selected"))
     }

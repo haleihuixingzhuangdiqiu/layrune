@@ -45,6 +45,8 @@ struct SectionInfoEditor: View {
     @State private var summary: String
     @State private var saving = false
     @State private var saveError: String?
+    @State private var confirmingDiscard = false
+    private var isDirty: Bool { title != request.localTitle || summary != request.materialSummary }
     @FocusState private var titleFocused: Bool
 
     init(request: SectionInfoEditRequest) {
@@ -100,7 +102,7 @@ struct SectionInfoEditor: View {
             }
             Divider()
             HStack {
-                Button(L10n.tr("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button(L10n.tr("取消", "Cancel")) { if isDirty { confirmingDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction).disabled(saving)
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
                 Button(saving ? L10n.tr("保存中…", "Saving…") : L10n.tr("保存", "Save")) {
@@ -111,11 +113,15 @@ struct SectionInfoEditor: View {
                         if await model.saveSectionInfo(request, title: title, summary: summary) { dismiss() }
                         else { saveError = model.errorMessage ?? L10n.tr("暂时无法保存，请稍后重试。", "Could not save. Try again shortly.") }
                     }
-                }.buttonStyle(FigmanPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                }.buttonStyle(FigmanPrimaryButtonStyle()).keyboardShortcut("s", modifiers: .command)
                     .disabled(saving || projectChanged || validationError != nil)
             }
         }.padding(24).figmanSheetFrame(width: 620, preferredHeight: 570)
-            .interactiveDismissDisabled(saving)
+            .interactiveDismissDisabled(saving || isDirty)
+            .confirmationDialog(L10n.tr("丢弃未保存的修改？", "Discard unsaved changes?"), isPresented: $confirmingDiscard) {
+                Button(L10n.tr("继续编辑", "Keep editing"), role: .cancel) {}
+                Button(L10n.tr("丢弃修改", "Discard changes"), role: .destructive) { dismiss() }
+            }
             .onAppear { titleFocused = true }
     }
 }

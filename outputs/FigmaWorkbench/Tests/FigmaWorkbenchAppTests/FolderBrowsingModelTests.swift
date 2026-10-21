@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import XCTest
 @testable import FigmaWorkbench
 import FigmaWorkbenchCore
@@ -264,4 +265,132 @@ final class FolderBrowsingModelTests: XCTestCase {
         model.excludedModuleIDs = [id("3:1")]
         XCTAssertEqual(ids(model.modules), ["3:1"])
     }
+    @MainActor func testNavigateUpMovesExactlyOneLevelAndKeepsFolderFiltersAndSourceContext() async throws {
+        let model = try await makeModel()
+        let scope = try folder("Checkout delivery", in: model)
+        model.selectFolder(scope.id)
+        model.selectedFileKey = fileKey; model.selectedPageID = "0:1"
+        let parent = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:1" })
+        let child = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:2" })
+        model.enterSection(child)
+        model.query = "address"; model.statusFilter = .inProgress; model.platformFilter = "ios"
+        XCTAssertTrue(model.canNavigateUp)
+        model.navigateUp()
+        XCTAssertEqual(model.selectedSectionParentID, parent.id)
+        XCTAssertEqual(model.selectedFolderID, scope.id)
+        XCTAssertEqual(model.selectedFileKey, fileKey); XCTAssertEqual(model.selectedPageID, "0:1")
+        XCTAssertEqual(model.query, "address"); XCTAssertEqual(model.statusFilter, .inProgress); XCTAssertEqual(model.platformFilter, "ios")
+        model.isBusy = true; model.navigateUp()
+        XCTAssertEqual(model.selectedSectionParentID, parent.id)
+        model.isBusy = false; model.navigateUp()
+        XCTAssertNil(model.selectedSectionParentID); XCTAssertEqual(model.selectedFolderID, scope.id)
+        model.navigateUp()
+        XCTAssertNil(model.selectedFolderID); XCTAssertFalse(model.canNavigateUp)
+        XCTAssertEqual(model.query, "address"); XCTAssertEqual(model.statusFilter, .inProgress)
+    }
+
+    @MainActor func testFolderExportUsesExistingPermissionGateBeforeAnyOutput() async throws {
+        let model = try await makeModel()
+        let folder = try folder("Checkout delivery", in: model)
+        let authorized = expectation(description: "Export gate called")
+        var calls = 0
+        model.protectedActionAuthorizer = { feature in
+            calls += 1; XCTAssertEqual(feature, "ai_export"); authorized.fulfill(); return false
+        }
+        model.query = "matches nothing"; model.statusFilter = .done
+        model.exportAIContext(for: folder)
+        let review = try XCTUnwrap(model.folderAIExportReview)
+        XCTAssertEqual(review.folder.title, folder.title)
+        let scope = try await model.planFolderAIExport(review)
+        XCTAssertEqual(scope.sections.count, 5); XCTAssertEqual(scope.roots.count, 1)
+        XCTAssertEqual(calls, 0, "Opening/planning a review does not authorize or export")
+        XCTAssertFalse(model.isBusy); XCTAssertNil(model.exportPhase)
+        XCTAssertTrue(model.confirmFolderAIExport(review, scope: scope))
+        await fulfillment(of: [authorized], timeout: 2)
+        await Task.yield()
+        XCTAssertFalse(model.isBusy); XCTAssertNil(model.exportPhase); XCTAssertNil(model.lastAIExportURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.aiExportDirectory.path))
+    }
+
+    @MainActor func testCancelledReviewAndStaleReviewCannotStartExport() async throws {
+        let model = try await makeModel()
+        let folder = try folder("Checkout delivery", in: model)
+        var calls = 0
+        model.protectedActionAuthorizer = { _ in calls += 1; return false }
+        model.exportAIContext(for: folder)
+        let review = try XCTUnwrap(model.folderAIExportReview)
+        let scope = try await model.planFolderAIExport(review)
+        model.folderAIExportReview = nil // Sheet Cancel.
+        XCTAssertFalse(model.confirmFolderAIExport(review, scope: scope))
+        model.exportAIContext(for: folder)
+        let reopened = try XCTUnwrap(model.folderAIExportReview)
+        try model.saveFolderMembers(id: folder.id, members: [id("1:2")], projectID: model.selectedProjectID)
+        XCTAssertFalse(model.folderAIExportReviewIsCurrent(reopened))
+        XCTAssertFalse(model.confirmFolderAIExport(reopened, scope: scope))
+        let changedFolder = try XCTUnwrap(model.sectionFolders.first { $0.id == folder.id })
+        model.exportAIContext(for: changedFolder)
+        let fresh = try XCTUnwrap(model.folderAIExportReview)
+        let freshScope = try await model.planFolderAIExport(fresh)
+        model.state.snapshots[fileKey]?.version = "changed-while-reviewing"
+        XCTAssertFalse(model.folderAIExportReviewIsCurrent(fresh))
+        XCTAssertFalse(model.confirmFolderAIExport(fresh, scope: freshScope))
+        XCTAssertEqual(calls, 0); XCTAssertNil(model.lastAIExportURL)
+    }
+
+    @MainActor func testExecutionRevalidatesSavedFolderAfterAuthorization() async throws {
+        let model = try await makeModel()
+        let folder = try folder("Checkout delivery", in: model)
+        model.exportAIContext(for: folder)
+        let review = try XCTUnwrap(model.folderAIExportReview)
+        let scope = try await model.planFolderAIExport(review)
+        let authorized = expectation(description: "Gate allowed but saved membership changed")
+        let finished = expectation(description: "Actual export authorization rejected stale disk scope")
+        let observation = model.$authorizingFeature.dropFirst().filter { !$0 }.sink { _ in finished.fulfill() }
+        defer { observation.cancel() }
+        model.protectedActionAuthorizer = { _ in
+            _ = try! SectionFolderStore(directory: model.projectDirectory).setMembers(id: folder.id, sectionIDs: [self.id("1:2")])
+            authorized.fulfill()
+            return true
+        }
+        XCTAssertTrue(model.confirmFolderAIExport(review, scope: scope))
+        await fulfillment(of: [authorized, finished], timeout: 2)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.exportPhase); XCTAssertNil(model.lastAIExportURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.aiExportDirectory.path))
+    }
+
+    @MainActor func testDetailBackGesturePopsOneRouteThenClosesWithoutChangingWorkbenchScope() async throws {
+        let model = try await makeModel()
+        let folder = try folder("Checkout delivery", in: model)
+        model.selectFolder(folder.id)
+        let root = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:1" })
+        let child = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:2" })
+        model.enterSection(root)
+        var route = [root, child], closes = 0
+        var gesture = BrowseBackGesturePolicy()
+        for phase in [BrowseBackGesturePolicy.Phase.began, .changed, .changed] {
+            if gesture.receive(phase: phase, physicalX: 40, physicalY: 0, precise: true, momentum: false, allowed: true) {
+                SectionDetailBackNavigation.perform(route: &route) { closes += 1 }
+            }
+        }
+        XCTAssertEqual(route, [root]); XCTAssertEqual(closes, 0)
+        SectionDetailBackNavigation.perform(route: &route) { closes += 1 }
+        XCTAssertEqual(closes, 1)
+        XCTAssertEqual(model.selectedSectionParentID, root.id); XCTAssertEqual(model.selectedFolderID, folder.id)
+    }
+
+    @MainActor func testNoteDraftsSurviveReopeningAndRemainIsolatedBySectionAndProject() async throws {
+        let model = try await makeModel()
+        let first = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:1" })
+        let second = try XCTUnwrap(model.allModules.first { $0.nodeID == "1:2" })
+        let projectID = model.selectedProjectID
+        let session = model.notesEditingSession(for: first, projectID: projectID)
+        session.begin(); session.draft = "Only a memory draft"; session.cancel()
+        XCTAssertTrue(model.notesEditingSession(for: first, projectID: projectID) === session)
+        XCTAssertEqual(model.notesEditingSession(for: second, projectID: projectID).draft, "")
+        XCTAssertEqual(model.notesEditingSession(for: first, projectID: "another-project").draft, "")
+        XCTAssertEqual(model.notes(for: first), "")
+        XCTAssertEqual(try WorkspaceStore(directory: model.projectDirectory).load().progress[first.id]?.notes ?? "", "")
+    }
+
 }

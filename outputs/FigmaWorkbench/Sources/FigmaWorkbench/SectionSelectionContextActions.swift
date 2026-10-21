@@ -54,6 +54,13 @@ struct SectionSelectionContextActions: View {
     }
 
     @ViewBuilder private func selectionActions(_ selected: [ModuleRecord]) -> some View {
+        let pending = model.pendingReviewIDs(in: selected.map(\.id))
+        if !pending.isEmpty {
+            Menu(L10n.tr("复核所选（\(pending.count)）", "Review selected (\(pending.count))")) {
+                SectionReviewDecisionActions { model.batchAcknowledge(ids: pending, needsWork: $0) }
+            }
+            Divider()
+        }
         Menu {
             ForEach(sectionStatuses) { status in
                 Button {
@@ -130,6 +137,19 @@ struct SectionSelectionContextActions: View {
                 let before = end ? nil : model.orderedModules(status: status).first { !selectedIDs.contains($0.id) }?.id
                 model.moveModules(ids: ids, to: status, beforeID: before)
             }
+        }
+    }
+}
+
+/// Shared wording for card, selection and explicit folder review scopes.
+struct SectionReviewDecisionActions: View {
+    let acknowledge: (Bool) -> Void
+    var body: some View {
+        Button { acknowledge(false) } label: {
+            Label(L10n.tr("确认无影响（保留进度）", "No impact (keep status)"), systemImage: "checkmark.circle")
+        }
+        Button { acknowledge(true) } label: {
+            Label(L10n.tr("需要修改（设为进行中）", "Needs changes (set in progress)"), systemImage: "pencil.circle")
         }
     }
 }

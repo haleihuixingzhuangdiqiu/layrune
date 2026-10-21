@@ -260,6 +260,14 @@ struct SectionBoardView: View {
                     HStack(spacing: 12) {
                         selectionModeButton
                         selectionCount
+                        let pending = model.pendingReviewIDs(in: chosen.map(\.id))
+                        if !pending.isEmpty {
+                            Menu {
+                                SectionReviewDecisionActions { model.batchAcknowledge(ids: pending, needsWork: $0) }
+                            } label: {
+                                Label(L10n.tr("复核所选（\(pending.count)）", "Review selected (\(pending.count))"), systemImage: "arrow.triangle.branch")
+                            }.fixedSize()
+                        }
                         if !folders.isEmpty {
                             FolderBatchStatusMenu(ids: folders.map(\.id))
                             Menu(L10n.tr("文件夹操作", "Folder actions")) {
@@ -818,11 +826,27 @@ struct SectionCard: View {
                 }.font(FigmanStyle.detailFont).foregroundStyle(.secondary).lineLimit(1)
                 if !compact || model.platformProgress(for: module).needsReview {
                     // Keep overview rows stable when a design update arrives or is acknowledged.
-                    Label(L10n.tr("设计已更新 · 待复核", "Updated · Review needed"), systemImage: "arrow.triangle.branch")
-                        .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
-                        .padding(.horizontal, 9).padding(.vertical, 6).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                        .opacity(model.platformProgress(for: module).needsReview ? 1 : 0)
-                        .accessibilityHidden(!model.platformProgress(for: module).needsReview)
+                    Group {
+                        if previewOnly { reviewLabel }
+                        else {
+                            Menu {
+                                SectionReviewDecisionActions { model.acknowledge(module, needsWork: $0) }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    reviewLabel
+                                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                                }
+                            }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .disabled(model.isBusy || detailInteractionDisabled || selectionMode || !model.platformProgress(for: module).needsReview)
+                            .help(L10n.tr("直接复核此分区；确认无影响会保留当前进度，需要修改会设为进行中。", "Review this section: No impact keeps its status; Needs changes sets it to In progress."))
+                            .accessibilityLabel(L10n.tr("复核分区 \(module.name)", "Review section \(module.name)"))
+                        }
+                    }
+                    .font(FigmanStyle.detailFont.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
+                    .padding(.horizontal, 9).padding(.vertical, 6).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    .opacity(model.platformProgress(for: module).needsReview ? 1 : 0)
+                    .accessibilityHidden(!model.platformProgress(for: module).needsReview)
                 }
                 PlatformTagChips(module: module, editable: false, singleLine: !compact)
                 HStack {
@@ -853,8 +877,12 @@ struct SectionCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? FigmanStyle.accent : Color.secondary.opacity(0.14), lineWidth: selected ? 2 : 1))
         .shadow(color: .black.opacity(0.025), radius: 6, y: 3)
-        .contextMenu { contextActions }
+        .allowsHitTesting(!previewOnly)
+        .contextMenu { if !previewOnly { contextActions } }
         .accessibilityValue(selected ? L10n.tr("已选中", "Selected") : L10n.tr("未选中", "Not selected"))
+    }
+    private var reviewLabel: some View {
+        Label(L10n.tr("设计已更新 · 待复核", "Updated · Review needed"), systemImage: "arrow.triangle.branch")
     }
     @ViewBuilder private var contextActions: some View {
         if !contextModules.isEmpty {
@@ -1039,6 +1067,13 @@ struct SectionStatusBadge: View {
     }
 }
 
+enum SectionDetailBackNavigation {
+    static func perform(route: inout [ModuleRecord], close: () -> Void) {
+        if route.count > 1 { route.removeLast() }
+        else { close() }
+    }
+}
+
 struct SectionDetailSheet: View {
     @Environment(\.openWindow) private var openWindow
     @State private var organizationSession: AIOrganizationSession?
@@ -1049,6 +1084,7 @@ struct SectionDetailSheet: View {
     @State private var projectID: String
     @State private var route: [ModuleRecord]
     @State private var selectedTabs: [String: Int] = [:]
+    @State private var notesEditing = false
     @State private var inspectedNode: SourceNode?
     @State private var otherExpanded = false
     @State private var shownOther = 60
@@ -1061,6 +1097,7 @@ struct SectionDetailSheet: View {
     @State private var prdPresented = false
     @State private var editingAIInstructions = false
     @State private var codexPresented = false
+    @FocusState private var closeFocused: Bool
 
     init(module: ModuleRecord, projectID: String) {
         _projectID = State(initialValue: projectID)
@@ -1170,6 +1207,15 @@ struct SectionDetailSheet: View {
         }
         .figmanSheetFrame(width: 1120, preferredHeight: 790)
         .background(Color(nsColor: .windowBackgroundColor))
+        // Keep browsing readonly on presentation, while leaving search in the
+        // normal click/Tab focus chain. Never resign another window's responder.
+        .task {
+            await Task.yield()
+            if !notesEditing && !Task.isCancelled { closeFocused = true }
+        }
+        .background {
+            BrowseBackGesture(enabled: canBrowseBack, supportsDetailSheet: true, navigate: navigateBack)
+        }
         .sheet(item: $inspectedNode) { node in
             NodeImageSheet(fileKey: module.fileKey, node: node)
         }
@@ -1190,12 +1236,30 @@ struct SectionDetailSheet: View {
         }
         .onChange(of: module.id) { _, _ in
             resetScreenFilters(); annotationQuery = ""; otherExpanded = false
+            closeFocused = true
         }
+    }
+
+    private var canBrowseBack: Bool {
+        !model.isBusy && !model.authorizingFeature && projectID == model.selectedProjectID &&
+        inspectedNode == nil && organizationSession == nil && editingInfo == nil &&
+        !editingAIInstructions && !codexPresented && !prdPresented &&
+        !notesEditing
+    }
+
+    private func navigateBack() {
+        guard canBrowseBack else { return }
+        SectionDetailBackNavigation.perform(route: &route) { dismiss() }
+        shownOther = 60
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 7) {
+                Button(action: navigateBack) { Image(systemName: "chevron.left") }
+                    .disabled(!canBrowseBack)
+                    .help(L10n.tr("返回上一层", "Back one level"))
+                    .accessibilityLabel(L10n.tr("返回上一层", "Back one level"))
                 ForEach(Array(route.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { Image(systemName: "chevron.right").font(FigmanStyle.detailFont).foregroundStyle(.tertiary) }
                     Button(item.name) {
@@ -1207,6 +1271,7 @@ struct SectionDetailSheet: View {
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 20, height: 20) }
                     .buttonStyle(.plain).help(L10n.tr("关闭分区详情", "Close section")).accessibilityLabel(L10n.tr("关闭分区详情", "Close section"))
+                    .focusable().focused($closeFocused)
                     .keyboardShortcut(.cancelAction)
             }
             .font(FigmanStyle.detailFont)
@@ -1479,7 +1544,9 @@ struct SectionDetailSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L10n.tr("开发备注", "Development notes")).font(.headline)
-                    SectionNotesEditor(initialNotes: model.notes(for: module), isBusy: model.isBusy) { [editingModule = module, editingProjectID = projectID] text in
+                    SectionNotesEditor(session: model.notesEditingSession(for: module, projectID: projectID),
+                                       currentNotes: model.notes(for: module), isBusy: model.isBusy,
+                                       onEditingChange: { editing in notesEditing = editing; closeFocused = !editing }) { [editingModule = module, editingProjectID = projectID] text in
                         guard model.selectedProjectID == editingProjectID else { return false }
                         return model.setNotes(text, for: editingModule)
                     }.id(projectID + ":" + module.id)
@@ -1974,31 +2041,53 @@ private struct OperationBusyIndicator: View {
 }
 
 struct SectionNotesEditor: View {
+    @ObservedObject var session: NotesEditingSession
+    let currentNotes: String
     let isBusy: Bool
+    let onEditingChange: (Bool) -> Void
     let onSave: (String) -> Bool
-    @State private var draft: String
-    @State private var saved: String
-    init(initialNotes: String, isBusy: Bool, onSave: @escaping (String) -> Bool) {
-        self.isBusy = isBusy; self.onSave = onSave
-        _draft = State(initialValue: initialNotes); _saved = State(initialValue: initialNotes)
-    }
+    @FocusState private var notesFocused: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            TextEditor(text: $draft).font(FigmanStyle.bodyFont).scrollContentBackground(.hidden)
-                .padding(10).frame(minHeight: 155)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)))
-                .accessibilityLabel(L10n.tr("分区开发备注", "Section development notes")).disabled(isBusy)
+            if session.editing {
+                TextEditor(text: $session.draft).font(FigmanStyle.bodyFont).scrollContentBackground(.hidden)
+                    .focused($notesFocused).task {
+                        await Task.yield()
+                        if session.editing && !Task.isCancelled { notesFocused = true }
+                    }.padding(10).frame(minHeight: 155)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)))
+                    .accessibilityLabel(L10n.tr("分区开发备注", "Section development notes")).disabled(isBusy)
+                if session.saveFailed {
+                    Text(L10n.tr("未能保存，或备注已有新修改。草稿已保留，请核对后重试。", "Could not save, or notes changed elsewhere. Your draft is retained; check and retry."))
+                        .foregroundStyle(.red).font(FigmanStyle.detailFont)
+                }
+            } else {
+                Text(currentNotes.isEmpty ? L10n.tr("暂无开发备注", "No development notes") : currentNotes)
+                    .font(FigmanStyle.bodyFont).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading).padding(10)
+            }
             HStack {
-                Text(draft == saved ? L10n.tr("备注已保存在本机", "Notes saved locally") : L10n.tr("尚未保存", "Unsaved")).font(FigmanStyle.detailFont).foregroundStyle(.secondary)
+                Text(session.isDirty ? L10n.tr("未保存的草稿保留到本次应用关闭", "Unsaved draft retained until app quits") : L10n.tr("备注已保存在本机", "Notes saved locally"))
+                    .font(FigmanStyle.detailFont).foregroundStyle(.secondary)
                 Spacer()
-                Button(L10n.tr("保存备注", "Save notes"), action: save).keyboardShortcut("s", modifiers: .command).disabled(draft == saved || isBusy)
+                if session.editing {
+                    Button(L10n.tr("取消", "Cancel")) { session.cancel(); notesFocused = false }
+                    Button(L10n.tr("保存备注", "Save notes")) {
+                        if session.save(currentNotes: currentNotes, write: onSave) { notesFocused = false }
+                    }.keyboardShortcut("s", modifiers: .command).disabled(isBusy)
+                } else {
+                    if session.isDirty { Button(L10n.tr("丢弃草稿", "Discard draft")) { session.discard() } }
+                    Button(session.isDirty ? L10n.tr("继续编辑", "Resume editing") : L10n.tr("编辑备注", "Edit notes")) {
+                        session.refresh(notes: currentNotes); session.begin()
+                    }.disabled(isBusy)
+                }
             }
         }
-        .onDisappear { save() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in save() }
+        .onChange(of: session.editing, initial: true) { _, editing in onEditingChange(editing) }
+        .onDisappear { session.cancel(); onEditingChange(false) }
+        .onChange(of: currentNotes) { _, notes in session.refresh(notes: notes) }
     }
-    private func save() { if draft != saved && onSave(draft) { saved = draft } }
 }
 
 func sectionStatusColor(_ status: WorkStatus) -> Color {
