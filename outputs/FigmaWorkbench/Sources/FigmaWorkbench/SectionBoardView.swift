@@ -135,6 +135,7 @@ struct SectionBoardView: View {
     @EnvironmentObject var watch: WatchController
     let presentation: SectionPresentation
     let onOpen: (ModuleRecord) -> Void
+    var browseBackEnabled = false
     @StateObject private var coordinates = SectionCanvasCoordinates()
     @State private var targetFrames: [SectionBoardDropTarget: CGRect] = [:]
     @State private var drag: SectionBoardDrag?
@@ -188,7 +189,10 @@ struct SectionBoardView: View {
                     ?? drag.flatMap { dropTarget(at: $0.location, excluding: Set($0.ids), viewport: geometry.size) }
                 VStack(spacing: 0) {
                     if showsFolderStrip { folderTargets(target: target) }
-                    if presentation == .overview { overview(target: target, viewport: geometry.size, modules: visible, chosen: chosen) }
+                    if presentation == .overview {
+                        overview(target: target, viewport: geometry.size, modules: visible, chosen: chosen)
+                            .browseBackGesture(enabled: browseBackEnabled, navigate: model.navigateUp)
+                    }
                     else { board(target: target, viewport: geometry.size, columns: columns, chosen: chosen) }
                 }
                 .onAppear { viewportWidth = geometry.size.width }
@@ -1168,6 +1172,9 @@ struct SectionDetailSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            // Full-section preview owns horizontal panning. Header, tabs and
+            // footer are not browsing viewports, even when native scrollers hide.
+            .browseBackGesture(enabled: canBrowseBack && tab != 1, supportsDetailSheet: true, navigate: navigateBack)
             Divider()
             if let exportURL = model.lastAIExportURL, model.lastAIExportModuleID == module.id {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1212,9 +1219,6 @@ struct SectionDetailSheet: View {
         .task {
             await Task.yield()
             if !notesEditing && !Task.isCancelled { closeFocused = true }
-        }
-        .background {
-            BrowseBackGesture(enabled: canBrowseBack, supportsDetailSheet: true, navigate: navigateBack)
         }
         .sheet(item: $inspectedNode) { node in
             NodeImageSheet(fileKey: module.fileKey, node: node)

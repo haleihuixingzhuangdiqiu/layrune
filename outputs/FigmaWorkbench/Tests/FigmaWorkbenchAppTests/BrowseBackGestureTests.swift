@@ -1,11 +1,163 @@
 import AppKit
+import SwiftUI
 import XCTest
+import FigmaWorkbenchCore
 @testable import FigmaWorkbench
 
 /// No event posting, window presentation, private APIs, or physical input. The
 /// monitor's handler runs against real AppKit view/scroll/responder hierarchies;
 /// only device samples and window activation/sheet state are test doubles.
 final class BrowseBackGestureTests: XCTestCase {
+    @MainActor func testActualSectionBoardObserverFollowsGridLayoutAndExcludesControls() throws {
+        let model = syntheticModel()
+        let fixture = HostingFixture(
+            VStack(spacing: 0) {
+                Text("Synthetic header").frame(height: 40)
+                SectionBoardView(presentation: .overview, onOpen: { _ in }, browseBackEnabled: true)
+                Text("Synthetic footer").frame(height: 30)
+            }.environmentObject(model), size: NSSize(width: 1200, height: 900))
+        let observer = try XCTUnwrap(fixture.views(BrowseBackGestureView.self).first)
+        let canvas = try XCTUnwrap(fixture.views(SectionCanvasEventView.self).first)
+        XCTAssertTrue(observer.enabled)
+        XCTAssertTrue(fixture.window.makeFirstResponder(nil))
+        for size in [NSSize(width: 1200, height: 900), NSSize(width: 720, height: 600)] {
+            fixture.resize(size)
+            XCTAssertEqual(observer.bounds.width, canvas.bounds.width, accuracy: 1)
+            XCTAssertEqual(observer.bounds.height, canvas.bounds.height, accuracy: 1)
+            XCTAssertGreaterThan(observer.bounds.height, 400)
+            // The production observer, not a manually sized replacement, must
+            // exclude both the outer header/footer and SectionBoard's toolbar.
+            for local in [NSPoint(x: 200, y: 10), NSPoint(x: 200, y: size.height - 10),
+                          NSPoint(x: 200, y: 60)] {
+                let event = fixture.event(at: fixture.host.convert(local, to: nil), phase: .began, x: 100)
+                XCTAssertEqual(observer.navigationBlockReason(event), .outsideViewport)
+                XCTAssertTrue(observer.handleScroll(event) === event)
+                XCTAssertEqual(model.selectedSectionParentID, "synthetic-parent")
+            }
+        }
+        let point = canvas.convert(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.maxY - 60), to: nil)
+        // Exercise the documented trackpad preflight as well as real SwiftUI
+        // geometry/hit routing; no events are posted to an application queue.
+        let preflight = fixture.event(at: point, phase: .mayBegin, x: 0)
+        XCTAssertTrue(observer.handleScroll(preflight) === preflight)
+        let began = fixture.event(at: point, phase: .began, x: 35)
+        XCTAssertNil(observer.navigationBlockReason(began))
+        XCTAssertTrue(observer.handleScroll(began) === began)
+        XCTAssertNil(observer.handleScroll(fixture.event(at: point, phase: .changed, x: 35)))
+        XCTAssertNil(model.selectedSectionParentID)
+    }
+
+    @MainActor func testHiddenHorizontalControlsOutsideActualGridRetainGesture() throws {
+        let model = syntheticModel()
+        let fixture = HostingFixture(
+            VStack(spacing: 0) {
+                ScrollView(.horizontal) { Text("Synthetic selection controls").frame(width: 200) }
+                    .scrollIndicators(.hidden).frame(height: 44)
+                SectionBoardView(presentation: .overview, onOpen: { _ in }, browseBackEnabled: true)
+            }.environmentObject(model))
+        let observer = try XCTUnwrap(fixture.views(BrowseBackGestureView.self).first)
+        let toolbar = try XCTUnwrap(fixture.views(NSScrollView.self).first { $0.bounds.height < 80 })
+        XCTAssertFalse(toolbar.hasHorizontalScroller, "Hidden SwiftUI indicators cannot identify a horizontal region")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(toolbar.documentView).bounds.width, toolbar.contentView.bounds.width)
+        let point = toolbar.convert(NSPoint(x: toolbar.bounds.midX, y: toolbar.bounds.midY), to: nil)
+        for phase: NSEvent.Phase in [.began, .changed] {
+            let event = fixture.event(at: point, phase: phase, x: 35)
+            XCTAssertEqual(observer.navigationBlockReason(event), .outsideViewport)
+            XCTAssertTrue(observer.handleScroll(event) === event)
+        }
+        XCTAssertEqual(model.selectedSectionParentID, "synthetic-parent")
+    }
+
+    @MainActor func testProgressBoardNeverInstallsGridBackObserverEvenWhenEnabled() {
+        let fixture = HostingFixture(SectionBoardView(presentation: .board, onOpen: { _ in }, browseBackEnabled: true)
+            .environmentObject(syntheticModel()))
+        XCTAssertTrue(fixture.views(BrowseBackGestureView.self).isEmpty)
+        XCTAssertTrue(fixture.views(NSScrollView.self).contains { $0.hasHorizontalScroller })
+    }
+
+    @MainActor func testActualDetailFullImageContentDoesNotEnableBackOrCoverHeader() throws {
+        let model = syntheticModel()
+        let module = ModuleRecord(id: "synthetic:1", fileKey: "synthetic", nodeID: "1", name: "Synthetic",
+            pageID: "0", pageName: "Canvas", type: "SECTION", path: "Synthetic", contentHash: "1",
+            descendantCount: 0, isHidden: false, sourceURL: URL(string: "https://example.invalid/synthetic")!)
+        // With no child screens this production sheet selects full preview.
+        // No source nodes or cached images exist, so its preview task cannot load.
+        let fixture = HostingFixture(SectionDetailSheet(module: module, projectID: model.selectedProjectID)
+            .environmentObject(model), size: NSSize(width: 1120, height: 790))
+        let observer = try XCTUnwrap(fixture.views(BrowseBackGestureView.self).first)
+        XCTAssertFalse(observer.enabled, "Full-image panning cannot become back when its scroller/indicator disappears")
+        XCTAssertLessThan(observer.bounds.height, fixture.host.bounds.height)
+        let headerPoint = fixture.host.convert(NSPoint(x: 100, y: 10), to: nil)
+        XCTAssertFalse(observer.bounds.contains(observer.convert(headerPoint, from: nil)))
+        let point = observer.convert(NSPoint(x: observer.bounds.midX, y: observer.bounds.midY), to: nil)
+        let event = fixture.event(at: point, phase: .began, x: 100)
+        XCTAssertEqual(observer.navigationBlockReason(event), .disabled)
+        XCTAssertTrue(observer.handleScroll(event) === event)
+    }
+
+    @MainActor func testSwiftUIViewportBackgroundFillsOffsetRegionAndResizes() throws {
+        var navigations = 0
+        let fixture = HostingFixture(
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 40)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 30)
+                    ScrollView(.vertical) { Color.clear.frame(height: 700) }
+                        .browseBackGesture(enabled: true, navigate: { navigations += 1 })
+                    Color.clear.frame(height: 20)
+                }
+            })
+        let observer = try XCTUnwrap(fixture.views(BrowseBackGestureView.self).first)
+        for size in [NSSize(width: 500, height: 400), NSSize(width: 700, height: 550)] {
+            fixture.resize(size)
+            XCTAssertEqual(observer.bounds.width, size.width - 40, accuracy: 1)
+            XCTAssertEqual(observer.bounds.height, size.height - 50, accuracy: 1)
+            let point = observer.convert(NSPoint(x: observer.bounds.maxX - 5, y: observer.bounds.midY), to: nil)
+            let began = fixture.event(at: point, phase: .began, x: 35)
+            XCTAssertNil(observer.navigationBlockReason(began))
+            XCTAssertTrue(observer.handleScroll(began) === began)
+            XCTAssertNil(observer.handleScroll(fixture.event(at: point, phase: .changed, x: 35)))
+        }
+        XCTAssertEqual(navigations, 2)
+    }
+
+    @MainActor private func syntheticModel() -> AppModel {
+        // No start(), disk reads, notifications controller, credentials or API.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("layrune-gesture-host-" + UUID().uuidString)
+        let model = AppModel(arguments: ["LayruneTests", "--offline-test", "--workspace", directory.path])
+        model.selectedSectionParentID = "synthetic-parent"
+        return model
+    }
+
+    @MainActor private final class HostingFixture<Content: View> {
+        let window: TestWindow
+        let host: NSHostingView<Content>
+        init(_ root: Content, size: NSSize = NSSize(width: 500, height: 400)) {
+            _ = NSApplication.shared
+            window = TestWindow()
+            host = NSHostingView(rootView: root)
+            window.contentView = host
+            resize(size)
+        }
+        func resize(_ size: NSSize) {
+            window.setContentSize(size)
+            host.layoutSubtreeIfNeeded()
+        }
+        func views<T: NSView>(_ type: T.Type) -> [T] {
+            func descendants(_ view: NSView) -> [T] {
+                ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap(descendants)
+            }
+            return descendants(host)
+        }
+        func event(at point: NSPoint, phase: NSEvent.Phase, x: Double) -> NSEvent {
+            ScrollEvent(window: window, point: point, phase: phase, x: x, y: 0,
+                inverted: false, modifiers: [], precise: true, momentum: [])
+        }
+        deinit {
+            MainActor.assumeIsolated { views(BrowseBackGestureView.self).forEach { $0.stop() } }
+        }
+    }
+
     @MainActor func testObserverDoesNotStealButtonTextOrImageHitTesting() {
         let fixture = Fixture()
         for target in [NSButton(), NSTextField(), NSImageView()] {

@@ -35,9 +35,13 @@ struct WorkbenchView: View {
                         designUpdateBanner
                         Divider()
                         if model.showChanges { changesContent }
-                        else if model.filter == .unclassified { looseSourceContent }
-                        else if model.modules.isEmpty && model.visibleFolders.isEmpty { emptyContent }
-                        else { SectionBoardView(presentation: presentation, onOpen: openSection) }
+                        else if model.filter == .unclassified {
+                            looseSourceContent.browseBackGesture(enabled: canBrowseBack, navigate: model.navigateUp)
+                        }
+                        else if model.modules.isEmpty && model.visibleFolders.isEmpty {
+                            emptyContent.browseBackGesture(enabled: canBrowseBack, navigate: model.navigateUp)
+                        }
+                        else { SectionBoardView(presentation: presentation, onOpen: openSection, browseBackEnabled: canBrowseBack) }
                     } else {
                         managementHeader
                         Divider()
@@ -49,10 +53,6 @@ struct WorkbenchView: View {
                 }
                 .frame(width: column.size.width, height: column.size.height, alignment: .top)
                 .background(Color(nsColor: .windowBackgroundColor))
-                .background {
-                    BrowseBackGesture(enabled: openedSection == nil && destination == .designs && presentation != .board && model.canNavigateUp && !model.isBusy && !model.showChanges,
-                                      navigate: model.navigateUp)
-                }
                 }
             }
             .navigationTitle(model.windowTitle)
@@ -155,6 +155,11 @@ struct WorkbenchView: View {
             Button(L10n.tr("查看更新", "View updates")) { model.designAlertMessage = nil; destination = .designs; model.showDesignUpdates() }
             Button(L10n.tr("稍后复核", "Review later"), role: .cancel) { model.designAlertMessage = nil }
         } message: { Text(model.designAlertMessage ?? L10n.tr("已有新的设计变化，原有进度保留。", "New design changes are available. Existing progress is preserved.")) }
+    }
+
+    private var canBrowseBack: Bool {
+        openedSection == nil && destination == .designs && presentation != .board &&
+        model.canNavigateUp && !model.isBusy && !model.showChanges
     }
 
     private var sidebar: some View {
