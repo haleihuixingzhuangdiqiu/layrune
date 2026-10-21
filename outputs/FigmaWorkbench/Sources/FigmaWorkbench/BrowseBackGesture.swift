@@ -26,21 +26,27 @@ final class BrowseBackGestureView: NSView {
         stop()
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, self.window === event.window else { return event }
-            let phase: BrowseBackGesturePolicy.Phase
-            if event.phase.contains(.began) { phase = .began }
-            else if event.phase.contains(.cancelled) { phase = .cancelled }
-            else if event.phase.contains(.ended) { phase = .ended }
-            else if event.phase.contains(.changed) { phase = .changed }
-            else { phase = .other }
-            let recognized = self.policy.receiveScroll(phase: phase,
-                deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
-                directionInverted: event.isDirectionInvertedFromDevice,
-                precise: event.hasPreciseScrollingDeltas, momentum: !event.momentumPhase.isEmpty,
-                allowed: self.allowsNavigation(event))
-            if recognized { self.navigate?(); return nil }
-            return event
+            guard let self else { return event }
+            return self.handleScroll(event)
         }
+    }
+    /// Shared by the local monitor and direct, window-local AppKit tests. Tests
+    /// need not post generated input into the application or the global queue.
+    func handleScroll(_ event: NSEvent) -> NSEvent? {
+        guard let window, window === event.window else { return event }
+        let phase: BrowseBackGesturePolicy.Phase
+        if event.phase.contains(.began) { phase = .began }
+        else if event.phase.contains(.cancelled) { phase = .cancelled }
+        else if event.phase.contains(.ended) { phase = .ended }
+        else if event.phase.contains(.changed) { phase = .changed }
+        else { phase = .other }
+        let recognized = policy.receiveScroll(phase: phase,
+            deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+            directionInverted: event.isDirectionInvertedFromDevice,
+            precise: event.hasPreciseScrollingDeltas, momentum: !event.momentumPhase.isEmpty,
+            allowed: allowsNavigation(event))
+        if recognized { navigate?(); return nil }
+        return event
     }
     private func allowsNavigation(_ event: NSEvent) -> Bool {
         guard enabled, !isHiddenOrHasHiddenAncestor, let window,
