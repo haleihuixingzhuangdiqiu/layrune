@@ -1,7 +1,9 @@
 # Only product sources belong in this repository. Local research and user data stay local.
 /*
 !/.gitignore
+!/LICENSE
 !/README.md
+!/README_zh.md
 !/outputs/
 /outputs/*
 !/outputs/FigmaWorkbench/
